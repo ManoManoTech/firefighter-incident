@@ -39,7 +39,7 @@ Datadog does not retry a client error: an alert rejected for its data would open
 
 ### 4. One open incident per monitor
 
-The `dedup_key` identifies the monitor. Retries, re-notifications and a flapping monitor return the open incident; once it is closed, the next alert opens a new one. A multi-alert monitor firing for a second group while its incident is open creates nothing.
+The `dedup_key` identifies the monitor. Retries, re-notifications and a flapping monitor return the open incident; once it is closed, the next alert opens a new one. A multi-alert monitor calls the webhook once for each group that fires: the first call opens the incident, and a call for another group while it is open creates nothing.
 
 ### 5. Monitors opt in, and carry their own routing
 
@@ -87,7 +87,7 @@ The creator of the incident is the user of the token, a service user, and not a 
 - A replaced value can put an incident in the wrong category, environment or priority: the wrong team is invited, or a P1 is opened as a P3.
 - The impacts of an incident raised by an alert are never assessed: reports on impacts count these incidents as having none.
 - No person commands the incident until a responder takes the role, and the request to do so can be ignored.
-- A multi-alert monitor firing for a second group leaves no trace in its open incident.
+- A multi-alert monitor firing for a second group leaves no trace in its open incident. When several groups fire together, the one whose call arrives first gives the incident its title.
 - Datadog does not know that an incident was created: a webhook is one-way.
 - The Slack modal and the API share steps but not yet one code path, and the web form still differs.
 
@@ -96,7 +96,7 @@ The creator of the incident is the user of the token, a service user, and not a 
 - A noisy monitor that opts in opens real incidents and invites people. The opt-in and the limit to P1–P3 are the only guards, and the limit is a convention that nothing enforces.
 - The Slack channel and the Jira ticket are created after the answer: if one fails, the incident exists and the webhook already got its answer. Failures need monitoring.
 - The token is the only credential, and the route has to be reachable from the internet. A leaked token allows creating incidents until it is revoked.
-- The design relies on Datadog behaviour that is documented but not yet observed end to end. It is listed, with the other points to settle before this decision is accepted, in the implementation notes.
+- The design relies on Datadog behaviour. Most of it was observed with real monitors calling a test webhook; one part was not: opting a monitor in without editing its message. It is listed, with the other points to settle before this decision is accepted, in the implementation notes.
 
 ## Related documents
 
