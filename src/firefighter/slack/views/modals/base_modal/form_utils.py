@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -542,7 +542,7 @@ class SlackForm[T: forms.Form]:
                 int(f.initial.timestamp()) if isinstance(f.initial, datetime) else None
             )
             field_name = (
-                field_name + "___" + str(datetime.now(timezone.utc).timestamp())  # type: ignore[attr-defined]
+                field_name + "___" + str(datetime.now(UTC).timestamp())
             )
             field_name = field_name[:254]
         return DateTimePickerElement(
