@@ -4,8 +4,8 @@
 [metadata]
 groups = ["default", "dev", "docs", "tests", "types"]
 strategy = ["inherit_metadata"]
-lock_version = "4.5.1"
-content_hash = "sha256:0002ba93798feaddc94813b5f5bcd63f1508c462aecc74c4e026cce32bc719e5"
+lock_version = "4.5.0"
+content_hash = "sha256:fbf9a24524d0a773f2ce4bf971b1e37313ead3cad0b021d7c09e34ab5cf4ea75"
 
 [[metadata.targets]]
 requires_python = ">=3.12,<3.15"
@@ -1033,19 +1033,18 @@ files = [
 
 [[package]]
 name = "django"
-version = "4.2.30"
-requires_python = ">=3.8"
+version = "5.2.20"
+requires_python = ">=3.10"
 summary = "A high-level Python web framework that encourages rapid development and clean, pragmatic design."
 groups = ["default", "dev", "tests", "types"]
 dependencies = [
-    "asgiref<4,>=3.6.0",
-    "backports-zoneinfo; python_version < \"3.9\"",
+    "asgiref>=3.8.1",
     "sqlparse>=0.3.1",
     "tzdata; sys_platform == \"win32\"",
 ]
 files = [
-    {file = "django-4.2.30-py3-none-any.whl", hash = "sha256:4d07aaf1c62f9984842b67c2874ebbf7056a17be253860299b93ae1881faad65"},
-    {file = "django-4.2.30.tar.gz", hash = "sha256:4ebc7a434e3819db6cf4b399fb5b3f536310a30e8486f08b66886840be84b37c"},
+    {file = "django-5.2.20-py3-none-any.whl", hash = "sha256:3b06f7a4843dea6bc14e33daf2044a40dc6df8c2105765ea03a29c64b61be0e0"},
+    {file = "django-5.2.20.tar.gz", hash = "sha256:37a2895b4039ad388ffc8fb62603aba497b0c2fe884eb40ead3e8ad7a3ccad57"},
 ]
 
 [[package]]
@@ -1412,18 +1411,18 @@ files = [
 
 [[package]]
 name = "django"
-version = "4.2.30"
+version = "5.2.20"
 extras = ["argon2"]
-requires_python = ">=3.8"
+requires_python = ">=3.10"
 summary = "A high-level Python web framework that encourages rapid development and clean, pragmatic design."
 groups = ["default"]
 dependencies = [
     "argon2-cffi>=19.1.0",
-    "django==4.2.30",
+    "django==5.2.20",
 ]
 files = [
-    {file = "django-4.2.30-py3-none-any.whl", hash = "sha256:4d07aaf1c62f9984842b67c2874ebbf7056a17be253860299b93ae1881faad65"},
-    {file = "django-4.2.30.tar.gz", hash = "sha256:4ebc7a434e3819db6cf4b399fb5b3f536310a30e8486f08b66886840be84b37c"},
+    {file = "django-5.2.20-py3-none-any.whl", hash = "sha256:3b06f7a4843dea6bc14e33daf2044a40dc6df8c2105765ea03a29c64b61be0e0"},
+    {file = "django-5.2.20.tar.gz", hash = "sha256:37a2895b4039ad388ffc8fb62603aba497b0c2fe884eb40ead3e8ad7a3ccad57"},
 ]
 
 [[package]]

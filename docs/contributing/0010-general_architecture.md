@@ -1,6 +1,6 @@
 # General Architecture
 
-FireFighter is built with Django 4.2+, and Python 3.11+.
+FireFighter is built with Django 5.2+, and Python 3.11+.
 
 ## Apps
 

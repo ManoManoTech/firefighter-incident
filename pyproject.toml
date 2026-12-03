@@ -10,7 +10,7 @@ authors = [
   { name = "SRE", email = "teamsre@manomano.com" },
 ]
 dependencies = [
-    "django[argon2]>=4.2.8,<5.0.0",
+    "django[argon2]>=5.2.20,<6.0.0",
     "celery[gevent,redis]>=5.3.6",
     "django-celery-beat>=2.5.0",
     "django-filter>=23.4",
@@ -56,7 +56,7 @@ classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Web Environment",
   "Framework :: Django",
-  "Framework :: Django :: 4.2",
+  "Framework :: Django :: 5.2",
   "Typing :: Typed",
   "Intended Audience :: Developers",
   "Intended Audience :: Information Technology",
@@ -408,7 +408,6 @@ norecursedirs = "*.egg .eggs dist build docs .tox .git __pycache__ node_modules 
 timeout = 15
 # Ignore deprecation warnings from libs
 filterwarnings = [
-  "ignore:.*taggit.TaggedItem.*:django.utils.deprecation.RemovedInDjango51Warning",
   'ignore:SelectableGroups dict interface is deprecated. Use select:DeprecationWarning',
   'ignore::DeprecationWarning:pkg_resources.*',
 ]

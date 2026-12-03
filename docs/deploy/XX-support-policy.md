@@ -15,7 +15,7 @@ Please check the release notes before upgrading.
 
 ### :simple-django: Django compatibility
 
-FireFighter only supports Django 4.2.
+FireFighter only supports Django 5.2 (LTS).
 
 We do no, and have no plans to support older versions of Django.
 

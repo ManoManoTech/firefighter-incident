@@ -45,7 +45,7 @@ This approach allows ManoMano to:
 
 **Key Technologies**:
 
-- **Backend**: Django 4.2 + Django REST Framework
+- **Backend**: Django 5.2 + Django REST Framework
 - **Database**: PostgreSQL
 - **Cache/Queue**: Redis + Celery
 - **Frontend**: Django templates + HTMX
