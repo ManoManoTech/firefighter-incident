@@ -5,7 +5,7 @@
 groups = ["default", "dev", "docs", "tests", "types"]
 strategy = ["inherit_metadata"]
 lock_version = "4.5.0"
-content_hash = "sha256:fbf9a24524d0a773f2ce4bf971b1e37313ead3cad0b021d7c09e34ab5cf4ea75"
+content_hash = "sha256:a7111c81e3ef31b83b2909d382571ff493201e2ae761229ad0ee0a2b22646bc7"
 
 [[metadata.targets]]
 requires_python = ">=3.12,<3.15"
@@ -2228,8 +2228,8 @@ files = [
 
 [[package]]
 name = "jira"
-version = "3.5.2"
-requires_python = ">=3.8"
+version = "3.10.5"
+requires_python = ">=3.10"
 summary = "Python library for interacting with JIRA via REST APIs."
 groups = ["default"]
 dependencies = [
@@ -2241,8 +2241,8 @@ dependencies = [
     "typing-extensions>=3.7.4.2",
 ]
 files = [
-    {file = "jira-3.5.2-py3-none-any.whl", hash = "sha256:f97716cd1e35523d04cb75b742143f1f3aaf098eb0ab61ad33e91812beb9edcc"},
-    {file = "jira-3.5.2.tar.gz", hash = "sha256:d23a0e0c62c0d6926ac37c68bc0b362065ae19106fe5c79d4ba964fad80d6cf2"},
+    {file = "jira-3.10.5-py3-none-any.whl", hash = "sha256:d4da1385c924ee693d6cc9838e56a34e31d74f0d6899934ef35bbd0d2d33997f"},
+    {file = "jira-3.10.5.tar.gz", hash = "sha256:2d09ae3bf4741a2787dd889dfea5926a5d509aac3b28ab3b98c098709e6ee72d"},
 ]
 
 [[package]]
