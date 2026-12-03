@@ -15,7 +15,7 @@ Please check the release notes before upgrading.
 
 ### :simple-django: Django compatibility
 
-FireFighter only supports Django 4.2.
+FireFighter only supports Django 5.2 (LTS).
 
 We do no, and have no plans to support older versions of Django.
 
@@ -31,7 +31,7 @@ We aim to support the latest version of Python in a timely manner. We do not pro
 
 ### :simple-postgresql: PostgreSQL compatibility
 
-FireFighter is only tested with PostgreSQL 13.
+FireFighter is tested with PostgreSQL 16. Django 5.2 requires PostgreSQL 14 or later.
 
 ### :simple-redis: Redis compatibility
 

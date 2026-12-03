@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 import urllib.parse
 from functools import cached_property
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from django import db
 from django.conf import settings
@@ -25,6 +26,9 @@ from firefighter.jira_app.utils import (
     get_transitions_to_apply,
     pythonic_keys,
 )
+
+if TYPE_CHECKING:
+    from requests import Response
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +52,28 @@ class SlackNotificationError(Exception):
     pass
 
 
+class AccountIdJIRA(JIRA):
+    """JIRA client whose `add_watcher` takes a Jira Cloud account id as-is.
+
+    Since jira 3.6, `JIRA.add_watcher` resolves its argument through a user
+    search (`search_users(query=...)`) before posting it, so passing an
+    account id depends on the search matching it
+    (https://github.com/pycontribs/jira/issues/1855). FireFighter always
+    knows the account id, so it posts it directly, as jira < 3.6 did.
+    """
+
+    def add_watcher(self, issue: str | int, watcher: str) -> Response:
+        url = self._get_url(f"issue/{issue}/watchers")
+        return self._session.post(url, data=json.dumps(watcher))
+
+
 class JiraClient:
     def __init__(self) -> None:
         self.url = RAID_JIRA_API_URL
 
     @cached_property
     def jira(self) -> JIRA:
-        return JIRA(
+        return AccountIdJIRA(
             server=self.url,
             basic_auth=(
                 settings.RAID_JIRA_API_USER,
