@@ -1,0 +1,131 @@
+# Incidents from alerts: implementation notes
+
+Working notes for [ADR-0002](adr/0002-alert-webhooks-use-the-incidents-api.md): what to build, and what to settle before the decision is accepted. They are meant to become tickets, and to be removed once the work is done. The setup seen from Datadog is in [Incidents from Datadog alerts](../usage/datadog-alerts.md).
+
+## To settle before accepting the ADR
+
+- [x] **Monitor tags in the webhook.** Confirmed with a test monitor: `$TAGS[incident_category]` gives the value of the monitor's tag, and `$ALERT_PRIORITY` gives the priority as `P3`.
+- [x] **Two values for one tag key.** Observed: the webhook sends one value, the last in alphabetical order. A monitor tagged `env:prd` on data in `env:stg` sends `stg` in `$TAGS[env]`; tagged `env:zzz` on the same data, it sends `zzz`. Neither the monitor nor the data wins as such. Consequence: an alert must carry a single `env` value, so the setup guide asks for no `env` tag on a monitor whose data already carries one. In every test call the monitor was tagged too: a call where the `env` of the data is the only value was not observed, though the data's value was in `$TAGS` each time.
+- [ ] **A webhook as the recipient of a notification rule.** The API takes recipients in the format of a monitor mention, with a condition on the transition (`transition_type:is_alert`); a webhook handle fits, but no existing rule uses one. Creating a rule needs a Datadog permission that monitor owners may not have, so it could not be tested: to confirm with a Datadog administrator. The fallback is confirmed: a mention of the webhook inside the alert condition of the monitor message calls it on the trigger and not on the recovery.
+- [x] **`$ALERT_STATUS` and `$ALERT_SCOPE`.** Observed on a metric monitor and a logs monitor. `$ALERT_STATUS` is a full sentence with the metric, its scope and the threshold for a metric monitor, and is empty for a logs monitor. `$ALERT_SCOPE` is empty for a simple alert and gives the group (`env:stg`) for a multi alert. So either line of the description can be blank, and both are for a logs monitor that is a simple alert. Decided: blank lines are accepted. The description is stored as the webhook sends it, and the title and the two links are always there. Other types of monitor were not observed.
+- [x] **One call per group.** Observed: a multi-alert monitor whose two groups trigger together calls the webhook twice, a fraction of a second apart. The `dedup_key` makes the second call return the incident of the first, and which group gives the incident its title is a matter of arrival order. A group can also have an empty value, which gives a title such as `[Triggered on {env:}] name`.
+- [ ] **Restricting the route by source address.** The route is to be limited to the addresses Datadog publishes for its webhooks (six IPv4 ranges for the EU site when this was written). Whether the gateway in front of FireFighter can do so for a single route is to be confirmed with its owners. A scheduled check compares the restriction with the published list and alerts on a difference; it does not change the gateway by itself.
+- [ ] **The default category.** FireFighter has a default environment and a default priority (a `default` flag on each), but no default category. An existing category has to be designated, not a new one created: which one, and how (a `default` flag, or a setting). Until then a missing or unusable category is rejected.
+- [ ] **The title prefix.** Observed: `$EVENT_TITLE` is `[P3] [Triggered on {group}] name of the monitor`, the priority coming first when the monitor has one, and `[P3] [Triggered] name` for a simple alert. With a long group it passes 128 characters and the truncation cuts the name. Either monitors keep short names and groups, or the route drops the prefix.
+
+### Observed on existing monitors
+
+Read from existing monitors and the alert events they produced, before the test with a webhook. An event shows what Datadog holds, not what a webhook sends: the test above gave the rest.
+
+- **Monitor tags reach the alert event**, on triggers and on recoveries, for the log monitors observed.
+- **A key carried by both the monitor and the group gives two values.** A monitor tagged `service:a` and grouped by service produces events with `service:a` and `service:b`. The test confirmed the same for `env`.
+- **`category` is already used as a tag key** by monitors, for another purpose. The category tag is therefore `incident_category`. No alert event carries an `impact` tag.
+- **Tag values are rewritten on the event**: a value starting with `@` arrives with `_` instead. A category id, a UUID, is not affected.
+- **Titles pass 128 characters in practice**: a monitor grouped by service, with the service repeated in its name, gives a title of about 140 characters.
+
+## What to build
+
+### 1. The route creates a complete incident
+
+| Rule | Today | Target |
+|---|---|---|
+| Impacts | None | Every impact *N/A*; the business impact of the Jira ticket is then left empty |
+| Platform | Not set | All |
+| Slack channel | Every priority | P1–P3 only |
+| Jira ticket | No | Yes, for every priority, linked to the incident |
+| `dedup_key` | An open match returns 200 | Unchanged, and checked before anything else: a match creates no impacts, channel or ticket |
+
+The route still answers 201 as soon as the incident and its impacts are saved. The Slack channel and the Jira ticket are created after the answer, as the channel is today. If one fails, it is logged at error level.
+
+The steps of the Slack declaration are reused:
+
+| Step | Today | For the route |
+|---|---|---|
+| Impacts | `SelectImpactForm(impacts).save(incident=...)`, callable from anywhere | Called as it is |
+| Slack channel | The `create_incident_conversation` signal, which the route already sends | Sent for P1–P3 only (`priority.value <= 3`, the test the Jira step already uses) |
+| Jira ticket | `UnifiedIncidentForm._create_jira_ticket`, a private method of the Slack declaration form | Extracted |
+
+`_create_jira_ticket` takes the incident, the creator and the impacts as arguments; the only thing it reads from the form is `self._jira_extra_fields`. So:
+
+1. Move its body, unchanged, to a function in the `raid` app: `create_jira_ticket_for_incident(incident, creator, impacts_data, jira_extra_fields)`.
+2. `UnifiedIncidentForm` calls that function with its `_jira_extra_fields`. A Slack declaration behaves as before, and the existing tests of the form cover the move.
+3. The route calls the same function after its answer, once the channel step is done, with the default platform and the incident's environment as extra fields. Only when `ENABLE_RAID` is set.
+
+### 2. What the route accepts
+
+- `created_by_email` is ignored. The creator is always the user of the bearer token. Today the field is required, and `CreatableSlugRelatedField` creates a user for an email it does not know: with it, a token lets its holder name anyone as the creator and add users.
+- `priority`: the priority value, as `P2` or `2`. An alternative to `priority_id`.
+- `environment`: the environment value, matched without regard to case. An alternative to `environment_id`.
+- `incident_category_id`: unchanged.
+
+### 3. Replace instead of reject, on request
+
+The request takes a new field, `on_invalid`, with two values:
+
+- `reject`, the default: a value the route cannot use gets a 4xx answer that names it, as today.
+- `replace`: the table below applies. The Datadog webhook sends this value.
+
+The mode shows in the call, and needs no configuration on the token. The answer of the route lists the fields that were replaced, in a `replaced` field, for a caller that reads it.
+
+| Value | Problem | The route, with `on_invalid: replace` |
+|---|---|---|
+| Title | Longer than 128 characters | Truncates it |
+| Title | Shorter than the 10 characters the declaration form asks for | Accepts it |
+| Description | Longer than 1200 characters | Truncates it |
+| Priority | Missing, empty or unknown | Uses the default priority, the one flagged `default` |
+| Environment | Missing or empty | Uses the default environment |
+| Environment | An alias declared in the settings, such as `prod` for `PRD` | Reads it as the environment it stands for |
+| Environment | Unknown, such as a mistyped tag or the empty value of a group | Uses the default environment |
+| Category | Missing, unknown or disabled for creation | Uses the default category, once one is designated |
+
+An empty value counts as missing. A webhook always sends every field of its payload: `$TAGS[key]` is empty when the alert has no such tag, and `$ALERT_PRIORITY` is expected to be empty for a monitor without a priority, which was not observed.
+
+The three values that route the incident follow one rule: a priority, an environment or a category that is missing, empty or unknown is replaced by the default of its kind, and never rejects the call. The default priority and the default environment are the ones the declaration forms preselect. A deployment whose default priority is high should know that an alert without a priority opens an incident at that priority, with what it brings: a Slack channel, invited responders and, where the priority asks for one, a post-mortem.
+
+The environment aliases are a setting, a mapping of alias to environment value that is empty by default: which names a deployment uses for its environments outside FireFighter is its own business, and nothing is built in. Without an alias, a value such as `prod` is unknown and gets the default environment.
+
+When a value was replaced, a line added at the end of the description says which one.
+
+Rejected in both modes: a missing or invalid token, a body that is not valid JSON, an empty title, and an `on_invalid` that is neither of its two values. Rejected calls are logged with their `dedup_key`.
+
+### 4. Jira reporter for a user without a Jira account
+
+The reporter of the Jira ticket is the creator's Jira account. A service user has none: the lookup raises `JiraUserNotFoundError`, which `raid.service.get_jira_user_from_user` does not catch (it falls back to the default reporter only on `JiraAPIError`), so the ticket would never be created. Fall back to the default reporter, `RAID_DEFAULT_JIRA_QRAFT_USER_ID`, in that case too.
+
+### 5. The ownership message
+
+`Incident.objects.declare()` gives every required role to the creator. When the creator has no Slack account, the roles are left unassigned instead: a service user as Commander is worse than no Commander.
+
+| Feature | With a service user as Commander | With no Commander |
+|---|---|---|
+| Opening message and closure reminders in the channel | Address the service user by name, to nobody | Already say that no Commander is assigned and that someone has to take the role |
+| Switch to the Jira-ticket workflow | Reserved to the Commander, so nobody can | Open to anyone |
+| Assignee of the post-mortem ticket | Looks for the service user in Jira, fails and logs it | Skipped |
+| *Role assigned to you* direct message | Reads the Slack account of the service user | Not sent |
+
+To check while doing this: `incident_created_roles_dm` reads `role.user.slack_user`, which raises for a user without a Slack account instead of returning nothing.
+
+Then post a message in the incident channel, addressed to the responders invited through the category. It asks one of them to take the Commander role, with a button that assigns the role to whoever clicks it, and lists what to check:
+
+| Data | Value on an alert incident | Completed with |
+|---|---|---|
+| Commander, and any other required role | Unassigned | The button, or the *Update roles* modal |
+| Priority and category | From the monitor, or replaced | The *Update status* modal |
+| Title and summary | The alert title and the text of the webhook | The *Edit* modal |
+| Environment | From the monitor, or the default | The *Edit* modal |
+
+While the role is unassigned:
+
+- **Reminders.** The request is repeated in the channel every 15 minutes, for two hours. It stops as soon as someone takes the role, or when the incident is mitigated or closed.
+- **Escalation.** If nobody has taken the role, the on-call is notified through the PagerDuty integration: after 30 minutes for a P1, after two hours for a P2 or a P3. The delays are settings.
+- **No channel, no reminder.** A P4 or a P5 has no channel. Only P1 to P3 monitors opt in for now, so this case is left as it is.
+
+The condition is the missing Slack account, not Datadog: the message serves any machine that creates incidents through the route. It does not ask for the impacts or for the customer and seller references, which no modal changes after the declaration.
+
+## Order
+
+1. Settle the points still open above. The test with real monitors is done: what remains is one question for a Datadog administrator and three choices.
+2. Extract the Jira step (no behaviour change), then the Jira reporter fallback.
+3. Change the route: complete incident, accepted fields, replacement rules.
+4. The ownership message.
+5. Set up Datadog, and opt in one or two P3 monitors before any P1.
