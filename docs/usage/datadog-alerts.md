@@ -55,6 +55,8 @@ Do not leave `on_invalid` out. Without it FireFighter rejects an alert whose pri
 
 The description is a text of the webhook, not the message of the alert: an alert message is written for a notification, can be long, and carries mentions that mean nothing in an incident. It says that a monitor opened the incident, gives what fired and where, and links to the alert (with its full message) and to the monitor.
 
+The *What fired* and *Where* lines can be blank: Datadog does not fill the first for every type of monitor, a logs monitor for example, nor the second for a monitor that is not grouped. The title and the two links always say which monitor alerted.
+
 Two recommendations:
 
 - **Keep the token out of the header.** Store it as a webhook custom variable marked *hide from view*, for example `FIREFIGHTER_TOKEN`, and write the header as `"Bearer $FIREFIGHTER_TOKEN"`. Nobody can then read it in the settings of the webhook, and rotating it is one change. Custom variables belong to the whole Datadog organisation, not to one webhook: anyone allowed to manage webhooks can use the variable in a webhook of their own, so keep that right to the team that owns this one.
