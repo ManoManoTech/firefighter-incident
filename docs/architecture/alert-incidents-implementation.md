@@ -9,6 +9,7 @@ Working notes for [ADR-0002](adr/0002-alert-webhooks-use-the-incidents-api.md): 
 - [ ] **A webhook as the recipient of a notification rule.** The API takes recipients in the format of a monitor mention, with a condition on the transition (`transition_type:is_alert`); a webhook handle fits, but no existing rule uses one. Creating a rule needs a Datadog permission that monitor owners may not have, so it could not be tested: to confirm with a Datadog administrator. The fallback is confirmed: a mention of the webhook inside the alert condition of the monitor message calls it on the trigger and not on the recovery.
 - [ ] **`$ALERT_STATUS` and `$ALERT_SCOPE`.** Observed on a metric monitor and a logs monitor. `$ALERT_STATUS` is a full sentence with the metric, its scope and the threshold for a metric monitor, and is empty for a logs monitor. `$ALERT_SCOPE` is empty for a simple alert and gives the group (`env:stg`) for a multi alert. So either line of the description can be blank, and both are for a logs monitor that is a simple alert. To decide: accept blank lines, since the links are always there, or have the route drop a line whose value is empty. Other types of monitor were not observed.
 - [x] **One call per group.** Observed: a multi-alert monitor whose two groups trigger together calls the webhook twice, a fraction of a second apart. The `dedup_key` makes the second call return the incident of the first, and which group gives the incident its title is a matter of arrival order. A group can also have an empty value, which gives a title such as `[Triggered on {env:}] name`.
+- [ ] **Restricting the route by source address.** The route is to be limited to the addresses Datadog publishes for its webhooks (six IPv4 ranges for the EU site when this was written). Whether the gateway in front of FireFighter can do so for a single route is to be confirmed with its owners. A scheduled check compares the restriction with the published list and alerts on a difference; it does not change the gateway by itself.
 - [ ] **The default category.** FireFighter has a default environment and a default priority (a `default` flag on each), but no default category. An existing category has to be designated, not a new one created: which one, and how (a `default` flag, or a setting). Until then a missing or unusable category is rejected.
 - [ ] **The title prefix.** Observed: `$EVENT_TITLE` is `[P3] [Triggered on {group}] name of the monitor`, the priority coming first when the monitor has one, and `[P3] [Triggered] name` for a simple alert. With a long group it passes 128 characters and the truncation cuts the name. Either monitors keep short names and groups, or the route drops the prefix.
 
@@ -52,27 +53,40 @@ The steps of the Slack declaration are reused:
 
 ### 2. What the route accepts
 
-- `created_by_email` becomes optional. When absent, the creator is the user of the bearer token.
+- `created_by_email` is ignored. The creator is always the user of the bearer token. Today the field is required, and `CreatableSlugRelatedField` creates a user for an email it does not know: with it, a token lets its holder name anyone as the creator and add users.
 - `priority`: the priority value, as `P2` or `2`. An alternative to `priority_id`.
 - `environment`: the environment value, matched without regard to case. An alternative to `environment_id`.
 - `incident_category_id`: unchanged.
 
-### 3. Replace instead of reject
+### 3. Replace instead of reject, on request
 
-| Value | Problem | The route |
+The request takes a new field, `on_invalid`, with two values:
+
+- `reject`, the default: a value the route cannot use gets a 4xx answer that names it, as today.
+- `replace`: the table below applies. The Datadog webhook sends this value.
+
+The mode shows in the call, and needs no configuration on the token. The answer of the route lists the fields that were replaced, in a `replaced` field, for a caller that reads it.
+
+| Value | Problem | The route, with `on_invalid: replace` |
 |---|---|---|
 | Title | Longer than 128 characters | Truncates it |
 | Title | Shorter than the 10 characters the declaration form asks for | Accepts it |
 | Description | Longer than 1200 characters | Truncates it |
-| Priority | Missing | Uses P3 |
-| Environment | Missing | Uses the default environment |
-| Environment | `prod` | Reads it as `prd` |
+| Priority | Missing, empty or unknown | Uses the default priority, the one flagged `default` |
+| Environment | Missing or empty | Uses the default environment |
+| Environment | An alias declared in the settings, such as `prod` for `PRD` | Reads it as the environment it stands for |
 | Environment | Unknown, such as a mistyped tag or the empty value of a group | Uses the default environment |
 | Category | Missing, unknown or disabled for creation | Uses the default category, once one is designated |
 
+An empty value counts as missing. A webhook always sends every field of its payload: `$TAGS[key]` is empty when the alert has no such tag, and `$ALERT_PRIORITY` is expected to be empty for a monitor without a priority, which was not observed.
+
+The three values that route the incident follow one rule: a priority, an environment or a category that is missing, empty or unknown is replaced by the default of its kind, and never rejects the call. The default priority and the default environment are the ones the declaration forms preselect. A deployment whose default priority is high should know that an alert without a priority opens an incident at that priority, with what it brings: a Slack channel, invited responders and, where the priority asks for one, a post-mortem.
+
+The environment aliases are a setting, a mapping of alias to environment value that is empty by default: which names a deployment uses for its environments outside FireFighter is its own business, and nothing is built in. Without an alias, a value such as `prod` is unknown and gets the default environment.
+
 When a value was replaced, a line added at the end of the description says which one.
 
-Still rejected: a missing or invalid token, a body that is not valid JSON, an empty title, and a priority that is given but unknown. Rejected calls are logged with their `dedup_key`.
+Rejected in both modes: a missing or invalid token, a body that is not valid JSON, an empty title, and an `on_invalid` that is neither of its two values. Rejected calls are logged with their `dedup_key`.
 
 ### 4. Jira reporter for a user without a Jira account
 
@@ -80,14 +94,31 @@ The reporter of the Jira ticket is the creator's Jira account. A service user ha
 
 ### 5. The ownership message
 
-When the creator of an incident has no Slack account, post a message in the incident channel, addressed to the responders invited through the category. It asks one of them to take the Commander role, with a button that assigns the role to whoever clicks it, and lists what to check:
+`Incident.objects.declare()` gives every required role to the creator. When the creator has no Slack account, the roles are left unassigned instead: a service user as Commander is worse than no Commander.
+
+| Feature | With a service user as Commander | With no Commander |
+|---|---|---|
+| Opening message and closure reminders in the channel | Address the service user by name, to nobody | Already say that no Commander is assigned and that someone has to take the role |
+| Switch to the Jira-ticket workflow | Reserved to the Commander, so nobody can | Open to anyone |
+| Assignee of the post-mortem ticket | Looks for the service user in Jira, fails and logs it | Skipped |
+| *Role assigned to you* direct message | Reads the Slack account of the service user | Not sent |
+
+To check while doing this: `incident_created_roles_dm` reads `role.user.slack_user`, which raises for a user without a Slack account instead of returning nothing.
+
+Then post a message in the incident channel, addressed to the responders invited through the category. It asks one of them to take the Commander role, with a button that assigns the role to whoever clicks it, and lists what to check:
 
 | Data | Value on an alert incident | Completed with |
 |---|---|---|
-| Commander, and any other required role | The service user | The button, or the *Update roles* modal |
+| Commander, and any other required role | Unassigned | The button, or the *Update roles* modal |
 | Priority and category | From the monitor, or replaced | The *Update status* modal |
 | Title and summary | The alert title and the text of the webhook | The *Edit* modal |
 | Environment | From the monitor, or the default | The *Edit* modal |
+
+While the role is unassigned:
+
+- **Reminders.** The request is repeated in the channel every 15 minutes, for two hours. It stops as soon as someone takes the role, or when the incident is mitigated or closed.
+- **Escalation.** If nobody has taken the role, the on-call is notified through the PagerDuty integration: after 30 minutes for a P1, after two hours for a P2 or a P3. The delays are settings.
+- **No channel, no reminder.** A P4 or a P5 has no channel. Only P1 to P3 monitors opt in for now, so this case is left as it is.
 
 The condition is the missing Slack account, not Datadog: the message serves any machine that creates incidents through the route. It does not ask for the impacts or for the customer and seller references, which no modal changes after the declaration.
 

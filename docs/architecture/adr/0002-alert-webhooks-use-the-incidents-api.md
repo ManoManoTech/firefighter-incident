@@ -29,13 +29,15 @@ A Datadog webhook creates incidents by calling `POST /api/v2/firefighter/inciden
 
 ### 2. The route creates a complete incident
 
-One call creates what a Slack declaration creates: the incident, its impacts, a Jira ticket linked to it for every priority and, for P1–P3 only, a Slack channel. The route reuses the steps of the Slack declaration instead of copying them. This changes the route for every caller, not only for alerts; it has no callers today, which has been checked.
+One call creates what a Slack declaration creates: the incident, its impacts, a Jira ticket linked to it for every priority and, for P1–P3 only, a Slack channel. The route reuses the steps of the Slack declaration instead of copying them. This changes the route for every caller, not only for alerts. It has no callers today: on the deployment this was written for, no incident was ever created through it, and no API token in use is allowed to create incidents. Reading incidents on the same path, with `GET`, is used and does not change.
 
 Nobody assesses the impacts of an alert, so they are recorded as *N/A*.
 
-### 3. The route replaces bad data instead of rejecting it
+### 3. On request, the route replaces bad data instead of rejecting it
 
-Datadog does not retry a client error: an alert rejected for its data would open no incident, and nobody would know. So when a value sent by a caller is missing or cannot be used, the route replaces it with a default, says so in the incident, and creates the incident. It only rejects what it cannot repair, such as a bad token or an unreadable body, and those rejections are monitored.
+By default the route rejects a value it cannot use, as it does today: a caller that makes a mistake is told so.
+
+A webhook cannot read that answer. Datadog does not retry a client error: an alert rejected for its data would open no incident, and nobody would know. So a caller can ask, in its request, for the other behaviour, and the Datadog webhook does. When a value is then missing or cannot be used, the route replaces it with a default, says so in the incident and in its answer, and creates the incident. Even then it rejects what it cannot repair, such as a bad token or an unreadable body, and those rejections are monitored.
 
 ### 4. One open incident per monitor
 
@@ -49,7 +51,7 @@ There is a single webhook. The priority, the category and the environment of the
 
 ### 6. Responders take ownership
 
-The creator of the incident is the user of the token, a service user, and not a person. FireFighter asks the responders invited to the incident channel to take the Commander role and to complete what the alert could not provide.
+The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. No Commander is assigned at the declaration: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them until one of them does, and notifies the on-call when nobody has.
 
 ### Not decided here
 
@@ -59,6 +61,7 @@ The creator of the incident is the user of the token, a service user, and not a 
 - **Changing the impacts after the declaration**, which no modal allows today.
 - **Adding later groups of a multi-alert monitor to its open incident.**
 - **Reporting the incident back to Datadog.**
+- **Naming the on-call as Commander outside working hours.** It needs a definition of working hours, and an on-call per category.
 
 ## Considered Options
 
@@ -67,6 +70,8 @@ The creator of the incident is the user of the token, a service user, and not a 
 - **A dedicated route for alerts**: would protect existing callers of `POST incidents`, but the route has none, and it adds another way to create an incident.
 - **A receiver service** between Datadog and FireFighter: allows any mapping, but it is a component to build, deploy and operate.
 - **Reject what breaks the rules of the declaration form**: consistent with a declaration by a person, but a person sees the error and corrects it, while a rejected alert is lost.
+- **Replace bad data for every caller**: one behaviour for the route, but a caller that can read an error would get a silently changed value for a typo.
+- **Replace bad data for some tokens only**: no field in the request, but it adds configuration to the token, and what a call does no longer shows in the call.
 - **One open incident per monitor and group**: unrelated causes get their own incident, but a monitor grouped by host whose forty hosts fail from one cause opens forty incidents.
 - **One webhook per combination of priority, category and environment**: no change to the route, but the webhooks multiply and each holds ids to keep in line with FireFighter.
 - **Mention the webhook in the message of each monitor**: the opt-in is visible in the monitor, but every message has to be edited, and a forgotten condition calls the webhook on recoveries too.
@@ -83,10 +88,10 @@ The creator of the incident is the user of the token, a service user, and not a 
 
 ### Negative
 
-- The route changes behaviour: a Jira ticket for every incident, no channel for P4–P5, and replaced values where it used to reject.
-- A replaced value can put an incident in the wrong category, environment or priority: the wrong team is invited, or a P1 is opened as a P3.
+- The route changes behaviour: a Jira ticket for every incident, no channel for P4–P5, replaced values when the caller asks for them, and a creator that the caller no longer chooses.
+- A replaced value can put an incident in the wrong category, environment or priority: the wrong team is invited, or the incident is opened at a priority its monitor did not ask for.
 - The impacts of an incident raised by an alert are never assessed: reports on impacts count these incidents as having none.
-- No person commands the incident until a responder takes the role, and the request to do so can be ignored.
+- No person commands the incident until a responder takes the role. The reminders and the escalation to the on-call bound how long that lasts; they do not remove it.
 - A multi-alert monitor firing for a second group leaves no trace in its open incident. When several groups fire together, the one whose call arrives first gives the incident its title.
 - Datadog does not know that an incident was created: a webhook is one-way.
 - The Slack modal and the API share steps but not yet one code path, and the web form still differs.
@@ -94,8 +99,9 @@ The creator of the incident is the user of the token, a service user, and not a 
 ### Risks
 
 - A noisy monitor that opts in opens real incidents and invites people. The opt-in and the limit to P1–P3 are the only guards, and the limit is a convention that nothing enforces.
+- The request for replacement is a field of the webhook: if it is left out, alerts with imperfect data are rejected. The monitoring of rejections is what reveals it.
 - The Slack channel and the Jira ticket are created after the answer: if one fails, the incident exists and the webhook already got its answer. Failures need monitoring.
-- The token is the only credential, and the route has to be reachable from the internet. A leaked token allows creating incidents until it is revoked.
+- The route has to be reachable from the internet. Two guards protect it: the token, and a restriction of the route to the source addresses that Datadog publishes for its webhooks, enforced in front of FireFighter. A leaked token alone is then not enough, and what it allows is limited to creating incidents in the name of the service user, until it is revoked. The published addresses can change: the restriction has to be checked against them, or Datadog's calls are refused.
 - The design relies on Datadog behaviour. Most of it was observed with real monitors calling a test webhook; one part was not: opting a monitor in without editing its message. It is listed, with the other points to settle before this decision is accepted, in the implementation notes.
 
 ## Related documents
