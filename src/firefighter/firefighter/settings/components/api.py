@@ -1,11 +1,24 @@
 from __future__ import annotations
 
+from decouple import Csv
+
 from firefighter.firefighter.settings.settings_utils import (
     _ENV,
     APP_DISPLAY_NAME,
     BASE_URL,
     FF_VERSION,
+    config,
 )
+
+FF_API_ENVIRONMENT_ALIASES: dict[str, str] = {
+    alias.strip(): value.strip()
+    for alias, _, value in (
+        pair.partition(":")
+        for pair in config("FF_API_ENVIRONMENT_ALIASES", default="", cast=Csv())
+    )
+    if alias.strip() and value.strip()
+}
+"""Other names under which `POST /incidents` accepts an environment, as `alias:value` pairs separated by commas, e.g. `prod:PRD,production:PRD`. Empty by default: the route then only knows the values of the environments, whatever the case. Useful when the callers, such as monitors, name the environments differently."""
 
 # DRF - Django REST Framework settings
 # https://www.django-rest-framework.org/api-guide/settings/

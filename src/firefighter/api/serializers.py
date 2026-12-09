@@ -5,7 +5,6 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from django.core.exceptions import ObjectDoesNotExist
-from django.core.validators import EmailValidator
 from django.db import IntegrityError
 from django.db.models import Model
 from drf_spectacular.extensions import (
@@ -204,6 +203,48 @@ class IncidentMetricSerializer(serializers.ModelSerializer[IncidentMetric]):
         exclude = ["id", "incident"]
 
 
+class IncidentCreateRequestSerializer(serializers.Serializer[Any]):
+    """What `POST /incidents` accepts. Only used to document the route.
+
+    The route prepares this body (see `firefighter.api.incident_declaration`) before
+    `IncidentSerializer` validates it.
+    """
+
+    title = serializers.CharField(
+        max_length=128,
+        help_text="Limited to 128 characters. Longer titles are rejected, or truncated with `on_invalid: replace`.",
+    )
+    description = serializers.CharField(
+        help_text="With `on_invalid: replace`, truncated to 1200 characters, and ended by a line saying which values were replaced.",
+    )
+    priority = serializers.CharField(
+        required=False,
+        help_text="Value of the priority, as `P2` or `2`. Use this or `priority_id`.",
+    )
+    priority_id = serializers.UUIDField(required=False)
+    environment = serializers.CharField(
+        required=False,
+        help_text="Value of the environment, e.g. `PRD`, whatever the case. Use this or `environment_id`.",
+    )
+    environment_id = serializers.UUIDField(required=False)
+    incident_category_id = serializers.UUIDField(
+        required=False,
+        help_text="Required, unless `on_invalid` is `replace` and a default incident category is set.",
+    )
+    dedup_key = serializers.CharField(
+        required=False,
+        allow_null=True,
+        max_length=160,
+        help_text="Optional idempotency key. While an incident with this key is open (status <= Mitigated), re-posting it returns that incident (HTTP 200) instead of creating a duplicate.",
+    )
+    on_invalid = serializers.ChoiceField(
+        choices=["reject", "replace"],
+        required=False,
+        default="reject",
+        help_text="What to do with a value that cannot be used. `reject` (default): answer HTTP 400. `replace`: use the default priority, environment or incident category, truncate a title or a description that is too long, and list the replaced fields in `replaced`.",
+    )
+
+
 class IncidentSerializer(TaggitSerializer, serializers.ModelSerializer[Incident]):
     environment = EnvironmentSerializer(read_only=True)
     environment_id = serializers.PrimaryKeyRelatedField(
@@ -229,14 +270,6 @@ class IncidentSerializer(TaggitSerializer, serializers.ModelSerializer[Incident]
     postmortem_url = serializers.SerializerMethodField()
     jira_ticket_key = serializers.SerializerMethodField()
     jira_ticket_url = serializers.SerializerMethodField()
-
-    created_by_email = CreatableSlugRelatedField[User](
-        source="created_by",
-        write_only=True,
-        slug_field="email",
-        queryset=User.objects.all(),
-        validators=[EmailValidator()],  # type: ignore[list-item]
-    )
 
     dedup_key = serializers.CharField(
         write_only=True,
@@ -350,7 +383,6 @@ class IncidentSerializer(TaggitSerializer, serializers.ModelSerializer[Incident]
             "environment_id",
             "incident_category_id",
             "priority_id",
-            "created_by_email",
             "tags",
             "created_by",
             "costs",

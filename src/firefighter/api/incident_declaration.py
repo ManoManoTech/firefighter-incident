@@ -1,0 +1,304 @@
+"""Declaration of an incident through the API.
+
+What `POST /incidents` adds around the serializer, so that a machine such as an alerting
+webhook can declare an incident (see ADR-0002):
+
+- [prepare_incident_payload][firefighter.api.incident_declaration.prepare_incident_payload]
+  turns what the caller sent into what the serializer validates. On request
+  (`on_invalid: replace`) it replaces a value it cannot use instead of letting it be rejected.
+- [save_not_applicable_impacts][firefighter.api.incident_declaration.save_not_applicable_impacts]
+  records the impacts nobody assessed.
+- [open_channel_and_ticket][firefighter.api.incident_declaration.open_channel_and_ticket]
+  runs, after the answer, the steps a Slack declaration runs.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any, Final
+
+from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework.exceptions import ValidationError
+
+from firefighter.incidents.enums import IncidentStatus
+from firefighter.incidents.forms.select_impact import SelectImpactForm
+from firefighter.incidents.models import Environment, IncidentCategory, Priority
+from firefighter.incidents.models.impact import ImpactLevel, ImpactType, LevelChoices
+from firefighter.incidents.models.incident import Incident
+from firefighter.incidents.signals import create_incident_conversation
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from django.db import models
+
+logger = logging.getLogger(__name__)
+
+ON_INVALID_REJECT: Final = "reject"
+ON_INVALID_REPLACE: Final = "replace"
+ON_INVALID_CHOICES: Final = (ON_INVALID_REJECT, ON_INVALID_REPLACE)
+
+TITLE_MAX_LENGTH: Final = 128
+"""Length of `Incident.title`."""
+DESCRIPTION_MAX_LENGTH: Final = 1200
+"""Length the declaration forms allow for a description. Applied when replacing bad data."""
+CHANNEL_MAX_PRIORITY_VALUE: Final = 3
+"""A Slack channel is opened for P1 to P3, as for a Slack declaration."""
+ELLIPSIS: Final = "…"
+PLATFORM_ALL: Final = "platform-All"
+"""Platform sent to Jira for an incident declared through the API, which carries none."""
+
+
+def find_open_incident(dedup_key: Any) -> Incident | None:
+    """The open incident that carries this `dedup_key`, if there is one.
+
+    Open means not past Mitigated, as in the constraint on `Incident.dedup_key`.
+    """
+    if not isinstance(dedup_key, str) or not dedup_key:
+        return None
+    return (
+        Incident.objects.filter(
+            dedup_key=dedup_key, _status__lte=IncidentStatus.MITIGATED
+        )
+        .order_by("created_at")
+        .first()
+    )
+
+
+def prepare_incident_payload(data: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Turn what a caller sent into what `IncidentSerializer` validates.
+
+    In both modes:
+
+    - `priority` (`P2`, `2`) is accepted in place of `priority_id`, and `environment` (its
+      value, whatever the case, or an alias of `FF_API_ENVIRONMENT_ALIASES`) in place of
+      `environment_id`;
+    - `created_by_email` is dropped: the creator is the authenticated user.
+
+    With `on_invalid: replace`, a priority, an environment or a category that is missing, empty
+    or unknown is replaced by the default of its kind, a title or a description that is too
+    long is truncated, and a line at the end of the description says what was replaced.
+
+    Args:
+        data: The body of the request.
+
+    Raises:
+        ValidationError: `on_invalid` is not one of its values, a `priority` or an `environment`
+            given by value is unknown (in `reject` mode), or the category cannot be used and
+            there is no default category (in `replace` mode).
+
+    Returns:
+        The payload for the serializer, and the names of the fields that were replaced.
+    """
+    payload: dict[str, Any] = {key: data[key] for key in data}
+
+    on_invalid = payload.pop("on_invalid", None)
+    if _is_blank(on_invalid):
+        on_invalid = ON_INVALID_REJECT
+    if on_invalid not in ON_INVALID_CHOICES:
+        raise ValidationError({
+            "on_invalid": [
+                f"'{on_invalid}' is not a valid choice. Use one of: {', '.join(ON_INVALID_CHOICES)}."
+            ]
+        })
+    replace = on_invalid == ON_INVALID_REPLACE
+
+    # The creator is the authenticated user, never a value chosen by the caller
+    payload.pop("created_by_email", None)
+
+    replaced: list[str] = []
+    _prepare_priority(payload, replaced, replace=replace)
+    _prepare_environment(payload, replaced, replace=replace)
+    if replace:
+        _replace_category(payload, replaced)
+        _truncate_title(payload, replaced)
+        _finish_description(payload, replaced)
+    return payload, replaced
+
+
+def _is_blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _get_by_id[T: models.Model](model: type[T], raw_id: Any) -> T | None:
+    """The object with this id, or None when the id is unknown or is not an id at all."""
+    try:
+        return model._default_manager.filter(pk=raw_id).first()  # noqa: SLF001
+    except (DjangoValidationError, ValueError, TypeError):
+        return None
+
+
+def _priority_from_value(raw_value: Any) -> Priority | None:
+    """The priority for `P2`, `p2`, `2` or 2."""
+    text = str(raw_value).strip().upper().removeprefix("P")
+    if not text.isdecimal():
+        return None
+    return Priority.objects.filter(value=int(text)).first()
+
+
+def _environment_from_value(raw_value: Any) -> Environment | None:
+    """The environment with this value, whatever the case, or the one this value is an alias of."""
+    text = str(raw_value).strip()
+    aliases: dict[str, str] = {
+        alias.lower(): value
+        for alias, value in settings.FF_API_ENVIRONMENT_ALIASES.items()
+    }
+    text = aliases.get(text.lower(), text)
+    return Environment.objects.filter(value__iexact=text).first()
+
+
+def _prepare_priority(
+    payload: dict[str, Any], replaced: list[str], *, replace: bool
+) -> None:
+    raw_value = payload.pop("priority", None)
+    raw_id = payload.get("priority_id")
+
+    priority: Priority | None = None
+    if not _is_blank(raw_id):
+        priority = _get_by_id(Priority, raw_id)
+    elif not _is_blank(raw_value):
+        priority = _priority_from_value(raw_value)
+        if priority is None and not replace:
+            raise ValidationError({"priority": [f"Unknown priority '{raw_value}'."]})
+
+    if priority is None and replace:
+        priority = Priority.objects.filter(default=True).first()
+        if priority is not None:
+            replaced.append("priority")
+    if priority is not None:
+        payload["priority_id"] = str(priority.id)
+
+
+def _prepare_environment(
+    payload: dict[str, Any], replaced: list[str], *, replace: bool
+) -> None:
+    raw_value = payload.pop("environment", None)
+    raw_id = payload.get("environment_id")
+
+    environment: Environment | None = None
+    if not _is_blank(raw_id):
+        environment = _get_by_id(Environment, raw_id)
+    elif not _is_blank(raw_value):
+        environment = _environment_from_value(raw_value)
+        if environment is None and not replace:
+            raise ValidationError({
+                "environment": [f"Unknown environment '{raw_value}'."]
+            })
+
+    if environment is None and replace:
+        environment = Environment.objects.filter(default=True).first()
+        if environment is not None:
+            replaced.append("environment")
+    if environment is not None:
+        payload["environment_id"] = str(environment.id)
+
+
+def _replace_category(payload: dict[str, Any], replaced: list[str]) -> None:
+    """Use the default category in place of one that is missing, unknown or closed to creation."""
+    raw_id = payload.get("incident_category_id")
+    category = None if _is_blank(raw_id) else _get_by_id(IncidentCategory, raw_id)
+    if category is not None and category.enabled_create:
+        return
+
+    default_category = IncidentCategory.get_default()
+    if default_category is None:
+        # Nothing to replace it with: sending the incident to an arbitrary team would be worse
+        raise ValidationError({
+            "incident_category_id": [
+                "This incident category cannot be used, and no default incident category is set to replace it."
+            ]
+        })
+    payload["incident_category_id"] = str(default_category.id)
+    replaced.append("incident_category")
+
+
+def _truncate_title(payload: dict[str, Any], replaced: list[str]) -> None:
+    title = payload.get("title")
+    if isinstance(title, str) and len(title.strip()) > TITLE_MAX_LENGTH:
+        payload["title"] = title.strip()[: TITLE_MAX_LENGTH - 1] + ELLIPSIS
+        replaced.append("title")
+
+
+def _replacement_note(replaced: list[str]) -> str:
+    labels = ", ".join(name.replace("_", " ") for name in replaced)
+    return f"\n\nValues replaced by default or truncated when this incident was declared: {labels}."
+
+
+def _finish_description(payload: dict[str, Any], replaced: list[str]) -> None:
+    """Truncate the description if needed, and say at its end what was replaced."""
+    description = payload.get("description")
+    if not isinstance(description, str):
+        return
+
+    note = _replacement_note(replaced) if replaced else ""
+    if len(description) + len(note) > DESCRIPTION_MAX_LENGTH:
+        replaced.append("description")
+        note = _replacement_note(replaced)
+        room = DESCRIPTION_MAX_LENGTH - len(note) - 1
+        description = description[:room].rstrip() + ELLIPSIS
+    payload["description"] = description + note
+
+
+def not_applicable_impacts() -> dict[str, ImpactLevel]:
+    """The impacts of an incident nobody assessed: every type of impact at N/A.
+
+    In the shape the declaration forms use, ready for `SelectImpactForm`.
+    """
+    impacts: dict[str, ImpactLevel] = {}
+    for impact_type in ImpactType.objects.all():
+        level = impact_type.levels.filter(value=LevelChoices.NONE.value).first()
+        if level is not None:
+            impacts[f"set_impact_type_{impact_type.value}"] = level
+    return impacts
+
+
+def save_not_applicable_impacts(incident: Incident) -> None:
+    """Record every impact of the incident as N/A."""
+    SelectImpactForm(not_applicable_impacts()).save(incident=incident)
+
+
+def open_channel_and_ticket(incident: Incident) -> None:
+    """Run what a Slack declaration runs once the incident exists.
+
+    The Slack channel for P1 to P3, then the Jira ticket for every priority: the order of
+    the Slack declaration, in which the Jira step refreshes the announcement of the channel.
+
+    Called after the answer to the caller. A failure of one step is logged and does not
+    prevent the other: the incident exists whatever happens here.
+    """
+    impacts_data = not_applicable_impacts()
+    jira_extra_fields: dict[str, Any] = {
+        "environments": [incident.environment.value],
+        "platforms": [PLATFORM_ALL],
+    }
+
+    if incident.priority.value <= CHANNEL_MAX_PRIORITY_VALUE:
+        try:
+            create_incident_conversation.send(
+                "api",
+                incident=incident,
+                jira_extra_fields=jira_extra_fields,
+                impacts_data=impacts_data,
+            )
+        except Exception:
+            logger.exception(
+                f"Could not open the Slack channel of incident #{incident.id} declared through the API"
+            )
+
+    if settings.ENABLE_RAID:
+        try:
+            from firefighter.raid.incident_ticket import (
+                create_jira_ticket_for_incident,
+            )
+
+            # Read again: the channel, which the Jira step looks for, was created on
+            # another instance of the incident
+            incident = Incident.objects.get(pk=incident.pk)
+            create_jira_ticket_for_incident(
+                incident, incident.created_by, impacts_data, jira_extra_fields
+            )
+        except Exception:
+            logger.exception(
+                f"Could not create the Jira ticket of incident #{incident.id} declared through the API"
+            )
