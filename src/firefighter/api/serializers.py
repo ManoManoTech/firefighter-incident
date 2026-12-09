@@ -4,6 +4,7 @@ import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError
 from django.db.models import Model
@@ -203,6 +204,19 @@ class IncidentMetricSerializer(serializers.ModelSerializer[IncidentMetric]):
         exclude = ["id", "incident"]
 
 
+def _can_hold_roles(creator: User | None) -> bool:
+    """Whether the creator of an incident declared through the API can be given its roles.
+
+    A role is of no use to a user without a Slack account, such as a service user that declares
+    incidents for a machine: nothing FireFighter addresses to the Commander would reach anyone.
+    The roles are then left unassigned, and FireFighter asks the responders to take them.
+    """
+    if creator is None or not settings.ENABLE_SLACK:
+        return True
+    slack_user = getattr(creator, "slack_user", None)
+    return slack_user is not None and bool(slack_user.slack_id)
+
+
 class IncidentCreateRequestSerializer(serializers.Serializer[Any]):
     """What `POST /incidents` accepts. Only used to document the route.
 
@@ -331,7 +345,12 @@ class IncidentSerializer(TaggitSerializer, serializers.ModelSerializer[Incident]
     def create(self, validated_data: dict[str, Any]) -> Incident:
         dedup_key = validated_data.get("dedup_key")
         try:
-            return Incident.objects.declare(**validated_data)
+            return Incident.objects.declare(
+                assign_roles_to_creator=_can_hold_roles(
+                    validated_data.get("created_by")
+                ),
+                **validated_data,
+            )
         except IntegrityError:
             # An open incident (status <= Mitigated) already exists with this
             # dedup_key (enforced by the partial unique constraint). Treat the

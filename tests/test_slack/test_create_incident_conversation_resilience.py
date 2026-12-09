@@ -16,6 +16,11 @@ from slack_sdk.errors import SlackApiError
 
 from firefighter.incidents.factories import IncidentFactory, UserFactory
 from firefighter.incidents.models import Environment, Priority
+from firefighter.incidents.models.incident_membership import IncidentRole
+from firefighter.incidents.models.incident_role_type import (
+    COMMANDER_ROLE_SLUG,
+    IncidentRoleType,
+)
 from firefighter.slack.factories import IncidentChannelFactory, SlackUserFactory
 from firefighter.slack.signals.create_incident_conversation import (
     create_incident_slack_conversation,
@@ -39,6 +44,13 @@ def _build_incident_with_channel() -> tuple[object, object]:
         environment=Environment.objects.get(value="STG"),
     )
     incident.save()
+    # A person declared this incident, so its creator is its Commander, as `declare()` does.
+    # Without a Commander, call_for_a_commander posts one more message in the channel.
+    IncidentRole.objects.create(
+        incident=incident,
+        user=user,
+        role_type=IncidentRoleType.objects.get(slug=COMMANDER_ROLE_SLUG),
+    )
     incident_channel = IncidentChannelFactory.build(incident=incident)
     incident_channel.save()
     incident.refresh_from_db()

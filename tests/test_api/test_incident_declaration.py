@@ -115,8 +115,10 @@ class TestDeclareThroughTheRoute:
         assert incident.incident_category == category
         assert response.json()["replaced"] == []
 
-        # The creator is the user of the token
+        # The creator is the user of the token. It has no Slack account, so it holds no
+        # role: the incident has no Commander until a responder takes the role.
         assert incident.created_by == service_user
+        assert incident.commander is None
 
         # Every impact is recorded as N/A, before the answer
         levels = [impact.impact_level.value for impact in incident.impacts.all()]

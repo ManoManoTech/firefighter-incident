@@ -85,3 +85,24 @@ fixing four times would otherwise trigger four Jira round trips and four
 refreshes of the Key Events message. Corrections are batched into one deferred
 sync per window instead.
 """
+
+FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES: int = config(
+    "FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES", cast=int, default=15
+)
+"""An incident declared by a machine through the API has no Commander: FireFighter asks its responders to take the role, in the incident channel. This is the time between two such calls."""
+FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES: int = config(
+    "FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES", cast=int, default=120
+)
+"""How long the call for a Commander is repeated. Set to 0 to ask only once."""
+FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES: int = config(
+    "FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES", cast=int, default=120
+)
+"""Time without a Commander after which the incident is escalated: a message in the channel and, if `FF_COMMANDER_CALL_ONCALL_SERVICE` is set, a notification of the on-call. Set to 0 to never escalate."""
+FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES: int = config(
+    "FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES", cast=int, default=30
+)
+"""Same as `FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES`, for an incident of the highest priority (P1)."""
+FF_COMMANDER_CALL_ONCALL_SERVICE: str = config(
+    "FF_COMMANDER_CALL_ONCALL_SERVICE", default=""
+)
+"""PagerDuty ID of the service whose on-call is notified when an incident is escalated for lack of a Commander, e.g. `PXXXXXX`. Needs `ENABLE_PAGERDUTY`. Empty by default: the escalation is then only a message in the incident channel."""

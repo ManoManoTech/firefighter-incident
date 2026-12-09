@@ -40,14 +40,16 @@ def incident_created_roles_dm(sender: Any, incident: Incident, **kwargs: Any) ->
         message = SlackMessageRoleAssignedToYou(
             incident=incident, role_type=role.role_type, first_update=True
         )
-        if role.user.slack_user and not has_user_had_the_same_role_recently(
+        # A user without a Slack account, such as a service user, has no slack_user at all
+        slack_user = getattr(role.user, "slack_user", None)
+        if slack_user and not has_user_had_the_same_role_recently(
             role.user, role_type=role.role_type
         ):
             logger.debug(
                 f"Sending message to {role.user} for role {role.role_type.name}"
             )
             try:
-                role.user.slack_user.send_private_message(message)
+                slack_user.send_private_message(message)
             except SlackApiError:
                 logger.exception(
                     f"Failed to send message to {role.user.id} for role {role.role_type.name}"
@@ -67,11 +69,12 @@ def incident_updated_roles_dm(
         message = SlackMessageRoleAssignedToYou(
             incident=incident, role_type=role.role_type, first_update=False
         )
-        if role.user.slack_user and not has_user_had_the_same_role_recently(
+        slack_user = getattr(role.user, "slack_user", None)
+        if slack_user and not has_user_had_the_same_role_recently(
             role.user, role_type=role.role_type
         ):
             try:
-                role.user.slack_user.send_private_message(message)
+                slack_user.send_private_message(message)
             except SlackApiError:
                 logger.exception(
                     f"Failed to send message to {role.user.id} for role {role.role_type.name}"

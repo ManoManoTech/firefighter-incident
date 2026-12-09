@@ -7,7 +7,7 @@ from django.conf import settings
 from django.dispatch.dispatcher import receiver
 
 from firefighter.slack.messages.slack_messages import (
-    SlackMessageIncidentAutoRaisedCommanderCall,
+    SlackMessageIncidentCommanderCall,
     SlackMessageIncidentComProcess,
     SlackMessageIncidentRolesUpdated,
 )
@@ -57,17 +57,15 @@ def send_roles_message_in_conversation(
 
 # noinspection PyUnusedLocal
 @receiver(incident_channel_done)
-def prompt_commander_when_auto_raised(
+def call_for_a_commander(
     incident: Incident, channel: IncidentChannel, **kwargs: Any
 ) -> None:
-    """Ask an invited responder to claim Commander when the incident was raised automatically.
+    """Ask the invited responders to take the Commander role when the incident has none.
 
-    Automated sources (e.g. the Datadog->IMPACT receiver) always set a `dedup_key`, while
-    incidents declared by a person leave it empty. So a set `dedup_key` reliably marks an
-    incident that has no human commander yet, which is when this prompt is useful.
+    An incident declared by a person has its creator as Commander. One declared by a machine
+    through the API has none: its creator is a service user, which holds no role. The call is
+    repeated, then escalated, by the `slack.call_for_commander` task.
     """
-    if not getattr(incident, "dedup_key", None):
+    if incident.commander is not None:
         return
-    incident.conversation.send_message_and_save(
-        SlackMessageIncidentAutoRaisedCommanderCall(incident)
-    )
+    channel.send_message_and_save(SlackMessageIncidentCommanderCall(incident))

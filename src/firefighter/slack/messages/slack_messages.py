@@ -444,17 +444,18 @@ class SlackMessageIncidentDeclaredAnnouncementGeneral(SlackMessageSurface):
         return blocks
 
 
-class SlackMessageIncidentAutoRaisedCommanderCall(SlackMessageSurface):
-    """Prompt in the channel asking an invited responder to claim the Commander role.
+class SlackMessageIncidentCommanderCall(SlackMessageSurface):
+    """Ask the responders of an incident that has no Commander to take the role.
 
-    Posted only for incidents raised automatically (no human declared them), where the
-    commander defaults to the automated creator. It pings the responders invited from the
-    incident category and offers the same Update Roles action used elsewhere, so anyone can
-    claim command in one click. Self-contained (carries its own button) so it does not depend
-    on the ordering of the other channel-creation messages.
+    Posted when the channel of such an incident opens: an incident declared by a machine through
+    the API, whose creator is a service user that holds no role. It mentions the user groups of
+    the incident category, the responders that were invited, and lists what to check, since
+    nobody chose the values the incident was declared with. The button opens the Update Roles
+    modal, the existing way to take a role. Self-contained, so that it does not depend on the
+    ordering of the other messages posted when the channel opens.
     """
 
-    id = "ff_auto_raised_commander_call"
+    id = "ff_incident_commander_call"
 
     incident: Incident
 
@@ -464,33 +465,117 @@ class SlackMessageIncidentAutoRaisedCommanderCall(SlackMessageSurface):
 
     def get_text(self) -> str:
         return (
-            f"Incident #{self.incident.id} was raised automatically — "
-            "please claim the Commander role."
+            f"Incident #{self.incident.id} was declared automatically and has no "
+            "Commander: please take the Commander role."
+        )
+
+    def _mentions(self) -> str:
+        """Mentions of the user groups of the incident category, or an empty string."""
+        return " ".join(
+            f"<!subteam^{usergroup.usergroup_id}>"
+            for usergroup in self.incident.incident_category.usergroups.all()
+            if usergroup.usergroup_id
+        )
+
+    def _take_role_button(self) -> ButtonElement:
+        return ButtonElement(
+            text="Take the Commander role",
+            value=str(self.incident.id),
+            action_id=UpdateRolesModal.open_action,
         )
 
     def get_blocks(self) -> list[Block]:
-        mentions = " ".join(
-            f"<!subteam^{ug.usergroup_id}>"
-            for ug in self.incident.incident_category.usergroups.all()
-            if ug.usergroup_id
-        )
+        mentions = self._mentions()
         text = (
-            ":rotating_light: This incident was raised automatically, so it has no human "
-            "commander yet."
+            ":rotating_light: This incident was declared automatically: nobody has looked "
+            "at it yet, and it has no *Commander*."
         )
-        if mentions:
-            text += f" {mentions} — please claim the *Commander* role:"
-        else:
-            text += " Please claim the *Commander* role:"
+        text += (
+            f" {mentions}, one of you please take the role."
+            if mentions
+            else " One of you please take the role."
+        )
         return [
             SectionBlock(
-                block_id="auto_raised_commander_call",
+                block_id="incident_commander_call",
                 text=text,
-                accessory=ButtonElement(
-                    text="Claim Commander",
-                    value=str(self.incident.id),
-                    action_id=UpdateRolesModal.open_action,
+                accessory=self._take_role_button(),
+            ),
+            ContextBlock(
+                elements=[
+                    MarkdownTextObject(
+                        text=(
+                            "Nobody chose what this incident was declared with. Please check "
+                            "its *priority* and *category* (Update status), and its *title*, "
+                            "*summary* and *environment* (Edit)."
+                        )
+                    )
+                ]
+            ),
+        ]
+
+
+class SlackMessageIncidentCommanderCallReminder(SlackMessageIncidentCommanderCall):
+    """Repeat the call for a Commander, without mentioning the user groups again."""
+
+    id = "ff_incident_commander_call_reminder"
+
+    def __init__(self, incident: Incident, waiting_for: timedelta) -> None:
+        self.waiting_for = waiting_for
+        super().__init__(incident)
+
+    def get_text(self) -> str:
+        return (
+            f"Incident #{self.incident.id} still has no Commander: "
+            "please take the Commander role."
+        )
+
+    def get_blocks(self) -> list[Block]:
+        return [
+            SectionBlock(
+                block_id="incident_commander_call_reminder",
+                text=(
+                    ":hourglass_flowing_sand: This incident has had no *Commander* for "
+                    f"{readable_time_delta(self.waiting_for)}. One of you please take the role."
                 ),
+                accessory=self._take_role_button(),
+            ),
+        ]
+
+
+class SlackMessageIncidentCommanderCallEscalation(SlackMessageIncidentCommanderCall):
+    """Say that nobody took the Commander role in time, and whether the on-call was notified."""
+
+    id = "ff_incident_commander_call_escalation"
+
+    def __init__(
+        self, incident: Incident, waiting_for: timedelta, *, oncall_notified: bool
+    ) -> None:
+        self.waiting_for = waiting_for
+        self.oncall_notified = oncall_notified
+        super().__init__(incident)
+
+    def get_text(self) -> str:
+        return (
+            f"Incident #{self.incident.id} has had no Commander for "
+            f"{readable_time_delta(self.waiting_for)}."
+        )
+
+    def get_blocks(self) -> list[Block]:
+        mentions = self._mentions()
+        text = (
+            ":rotating_light: Nobody has taken the *Commander* role of this incident for "
+            f"{readable_time_delta(self.waiting_for)}."
+        )
+        if self.oncall_notified:
+            text += " The on-call has been notified."
+        if mentions:
+            text += f" {mentions}"
+        return [
+            SectionBlock(
+                block_id="incident_commander_call_escalation",
+                text=text,
+                accessory=self._take_role_button(),
             ),
         ]
 
