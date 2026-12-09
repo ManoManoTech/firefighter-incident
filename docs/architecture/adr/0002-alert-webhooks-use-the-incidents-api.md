@@ -74,6 +74,7 @@ The creator of the incident is always the user of the token, a service user, and
 - **Replace bad data for some tokens only**: no field in the request, but it adds configuration to the token, and what a call does no longer shows in the call.
 - **One open incident per monitor and group**: unrelated causes get their own incident, but a monitor grouped by host whose forty hosts fail from one cause opens forty incidents.
 - **One webhook per combination of priority, category and environment**: no change to the route, but the webhooks multiply and each holds ids to keep in line with FireFighter.
+
 ## Consequences
 
 ### Positive
