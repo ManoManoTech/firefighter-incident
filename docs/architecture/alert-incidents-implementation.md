@@ -51,6 +51,22 @@ The steps of the Slack declaration are reused:
 2. `UnifiedIncidentForm` calls that function with its `_jira_extra_fields`. A Slack declaration behaves as before, and the existing tests of the form cover the move.
 3. The route calls the same function after its answer, once the channel step is done, with the default platform and the incident's environment as extra fields. Only when `ENABLE_RAID` is set.
 
+The order matters, and is the order of the Slack declaration: the channel first, then the Jira step. The announcement of the incident is posted and pinned when the channel is created, before any ticket exists, so without a Jira link. The Jira step then sends the same announcement again, which updates it in place, and the link appears. A ticket created before the channel would give the link at once, but two orders for one workflow.
+
+The Jira step does more than create the ticket, and the move carries all of it to the route:
+
+- it saves the impacts on the ticket, and sets the watchers of the ticket;
+- it links the ticket to the incident page and, when there is one, to the Slack channel;
+- for P1–P3, it adds a bookmark of the ticket to the channel and refreshes the announcement;
+- for P4–P5, it sends a direct message to the reporter of the ticket and an alert to the channel of Jira alerts.
+
+Two things follow:
+
+- The function lives in the `raid` app and posts to Slack. The dependency exists today inside the form, and the move only makes it visible: it is accepted for this step, which changes no behaviour.
+- For a P4 or a P5 created by a service user, the direct message goes to the reporter of the ticket, the default reporter, and not to a person concerned by the incident. Only P1 to P3 monitors opt in for now; to cover with a test.
+
+The announcement posted in the general incidents channel is sent once, before the ticket, and never updated: it carries no Jira link, for a Slack declaration as for the route.
+
 ### 2. What the route accepts
 
 - `created_by_email` is ignored. The creator is always the user of the bearer token. Today the field is required, and `CreatableSlugRelatedField` creates a user for an email it does not know: with it, a token lets its holder name anyone as the creator and add users.
@@ -105,11 +121,11 @@ The reporter of the Jira ticket is the creator's Jira account. A service user ha
 
 To check while doing this: `incident_created_roles_dm` reads `role.user.slack_user`, which raises for a user without a Slack account instead of returning nothing.
 
-Then post a message in the incident channel, addressed to the responders invited through the category. It asks one of them to take the Commander role, with a button that assigns the role to whoever clicks it, and lists what to check:
+Then post a message in the incident channel, addressed to the responders invited through the category. It asks one of them to take the Commander role, with a button that opens the *Update roles* modal, the existing way to take a role, and lists what to check:
 
 | Data | Value on an alert incident | Completed with |
 |---|---|---|
-| Commander, and any other required role | Unassigned | The button, or the *Update roles* modal |
+| Commander, and any other required role | Unassigned | The button, which opens the *Update roles* modal |
 | Priority and category | From the monitor, or replaced | The *Update status* modal |
 | Title and summary | The alert title and the text of the webhook | The *Edit* modal |
 | Environment | From the monitor, or the default | The *Edit* modal |
