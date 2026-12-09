@@ -45,7 +45,7 @@ The `dedup_key` identifies the monitor. Retries, re-notifications and a flapping
 
 ### 5. Monitors opt in, and carry their own routing
 
-Not every monitor creates incidents: a monitor opts in explicitly, and only its trigger calls the webhook, not its recovery. For now only P1 to P3 monitors opt in.
+Not every monitor creates incidents: a monitor opts in explicitly, and only its trigger calls the webhook, not its recovery. For now only P1 to P3 monitors opt in. How a monitor opts in is a matter of Datadog setup and not of this decision: a mention of the webhook in its message, or a tag matched by a notification rule. The setup guide describes both.
 
 There is a single webhook. The priority, the category and the environment of the incident are not written in it: each monitor carries them, and the webhook reads them from the alert.
 
@@ -74,8 +74,6 @@ The creator of the incident is always the user of the token, a service user, and
 - **Replace bad data for some tokens only**: no field in the request, but it adds configuration to the token, and what a call does no longer shows in the call.
 - **One open incident per monitor and group**: unrelated causes get their own incident, but a monitor grouped by host whose forty hosts fail from one cause opens forty incidents.
 - **One webhook per combination of priority, category and environment**: no change to the route, but the webhooks multiply and each holds ids to keep in line with FireFighter.
-- **Mention the webhook in the message of each monitor**: the opt-in is visible in the monitor, but every message has to be edited, and a forgotten condition calls the webhook on recoveries too.
-
 ## Consequences
 
 ### Positive
@@ -102,7 +100,7 @@ The creator of the incident is always the user of the token, a service user, and
 - The request for replacement is a field of the webhook: if it is left out, alerts with imperfect data are rejected. The monitoring of rejections is what reveals it.
 - The Slack channel and the Jira ticket are created after the answer: if one fails, the incident exists and the webhook already got its answer. Failures need monitoring.
 - The route has to be reachable from the internet. Two guards protect it: the token, and a restriction of the route to the source addresses that Datadog publishes for its webhooks, enforced in front of FireFighter. A leaked token alone is then not enough, and what it allows is limited to creating incidents in the name of the service user, until it is revoked. The published addresses can change: the restriction has to be checked against them, or Datadog's calls are refused.
-- The design relies on Datadog behaviour. Most of it was observed with real monitors calling a test webhook; one part was not: opting a monitor in without editing its message. It is listed, with the other points to settle before this decision is accepted, in the implementation notes.
+- The design relies on Datadog behaviour. Most of it was observed with real monitors calling a test webhook; one part was not: opting a monitor in by a tag alone, through a notification rule. The decision does not depend on it, since the mention in the monitor message was observed to work. What was observed, and the points to settle before this decision is accepted, are in the implementation notes.
 
 ## Related documents
 
