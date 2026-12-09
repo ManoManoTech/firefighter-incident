@@ -51,7 +51,7 @@ There is a single webhook. The priority, the category and the environment of the
 
 ### 6. Responders take ownership
 
-The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. No Commander is assigned at the declaration: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them until one of them does, and notifies the on-call when nobody has.
+The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. No Commander is assigned at the declaration: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call.
 
 ### Not decided here
 
@@ -89,7 +89,7 @@ The creator of the incident is always the user of the token, a service user, and
 - The route changes behaviour: a Jira ticket for every incident, no channel for P4–P5, replaced values when the caller asks for them, and a creator that the caller no longer chooses.
 - A replaced value can put an incident in the wrong category, environment or priority: the wrong team is invited, or the incident is opened at a priority its monitor did not ask for.
 - The impacts of an incident raised by an alert are never assessed: reports on impacts count these incidents as having none.
-- No person commands the incident until a responder takes the role. The reminders and the escalation to the on-call bound how long that lasts; they do not remove it.
+- No person commands the incident until a responder takes the role. The reminders and the escalation bound how long that lasts; they do not remove it, and without an on-call service configured nobody is paged.
 - A multi-alert monitor firing for a second group leaves no trace in its open incident. When several groups fire together, the one whose call arrives first gives the incident its title.
 - Datadog does not know that an incident was created: a webhook is one-way.
 - The Slack modal and the API share steps but not yet one code path, and the web form still differs.
