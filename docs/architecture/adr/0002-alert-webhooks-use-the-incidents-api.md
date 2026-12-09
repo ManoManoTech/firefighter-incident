@@ -1,7 +1,7 @@
 # ADR-0002: Alert webhooks create incidents through `POST incidents`
 
-**Status**: Proposed
-**Date**: 2026-11-25
+**Status**: Accepted
+**Date**: 2026-12-09
 
 ## Context
 
@@ -29,7 +29,7 @@ A Datadog webhook creates incidents by calling `POST /api/v2/firefighter/inciden
 
 ### 2. The route creates a complete incident
 
-One call creates what a Slack declaration creates: the incident, its impacts, a Jira ticket linked to it for every priority and, for P1–P3 only, a Slack channel. The route reuses the steps of the Slack declaration instead of copying them. This changes the route for every caller, not only for alerts. It has no callers today: on the deployment this was written for, no incident was ever created through it, and no API token in use is allowed to create incidents. Reading incidents on the same path, with `GET`, is used and does not change.
+One call creates what a Slack declaration creates: the incident, its impacts, a Jira ticket linked to it for every priority and, for P1–P3 only, a Slack channel. The route and the Slack declaration share these steps: neither has its own copy. This changes the route for every caller, not only for alerts. It has no callers today: on the deployment this was written for, no incident was ever created through it, and no API token in use is allowed to create incidents. Reading incidents on the same path, with `GET`, is used and does not change.
 
 Nobody assesses the impacts of an alert, so they are recorded as *N/A*.
 
@@ -101,9 +101,9 @@ The creator of the incident is always the user of the token, a service user, and
 - The request for replacement is a field of the webhook: if it is left out, alerts with imperfect data are rejected. The monitoring of rejections is what reveals it.
 - The Slack channel and the Jira ticket are created after the answer: if one fails, the incident exists and the webhook already got its answer. Failures need monitoring.
 - The route has to be reachable from the internet. Two guards protect it: the token, and a restriction of the route to the source addresses that Datadog publishes for its webhooks, enforced in front of FireFighter. A leaked token alone is then not enough, and what it allows is limited to creating incidents in the name of the service user, until it is revoked. The published addresses can change: the restriction has to be checked against them, or Datadog's calls are refused.
-- The design relies on Datadog behaviour. Most of it was observed with real monitors calling a test webhook; one part was not: opting a monitor in by a tag alone, through a notification rule. The decision does not depend on it, since the mention in the monitor message was observed to work. What was observed, and the points to settle before this decision is accepted, are in the implementation notes.
+- The design relies on Datadog behaviour. Most of it was observed with real monitors calling a test webhook; one part was not: opting a monitor in by a tag alone, through a notification rule. The decision does not depend on it, since the mention in the monitor message was observed to work. What was observed is recorded in the implementation notes.
 
 ## Related documents
 
 - [Incidents from Datadog alerts](../../usage/datadog-alerts.md): how to set up Datadog and a monitor.
-- [Implementation notes](../alert-incidents-implementation.md): what to build, and what to confirm before accepting this decision.
+- [Implementation notes](../alert-incidents-implementation.md): what was built, and what was observed and settled before this decision was accepted.

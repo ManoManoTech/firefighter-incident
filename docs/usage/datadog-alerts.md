@@ -1,7 +1,7 @@
 # Incidents from Datadog alerts
 
-!!! warning "Proposed, not released yet"
-    This page describes the setup decided in [ADR-0002](../architecture/adr/0002-alert-webhooks-use-the-incidents-api.md), which is still a proposal. The route behaves this way in pull requests that are not merged: see the [implementation notes](../architecture/alert-incidents-implementation.md).
+!!! warning "Not released yet"
+    This page describes the setup decided in [ADR-0002](../architecture/adr/0002-alert-webhooks-use-the-incidents-api.md). The route behaves this way in pull requests that are not merged yet: see the [implementation notes](../architecture/alert-incidents-implementation.md).
 
 A Datadog monitor can open a FireFighter incident when it alerts. Datadog calls FireFighter through one webhook; each monitor says whether it opens incidents and, with its tags and its priority, where they go.
 

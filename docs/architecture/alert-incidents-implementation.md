@@ -1,10 +1,10 @@
 # Incidents from alerts: implementation notes
 
-Working notes for [ADR-0002](adr/0002-alert-webhooks-use-the-incidents-api.md): what to build, and what to settle before the decision is accepted. They are meant to become tickets, and to be removed once the work is done. The setup seen from Datadog is in [Incidents from Datadog alerts](../usage/datadog-alerts.md).
+Working notes for [ADR-0002](adr/0002-alert-webhooks-use-the-incidents-api.md): what was built, and what was settled before the decision was accepted. They are meant to become tickets, and to be removed once the work is done. The setup seen from Datadog is in [Incidents from Datadog alerts](../usage/datadog-alerts.md).
 
 ## Status of the work
 
-Everything under *What to build* is implemented, in five pull requests stacked in this order. None is merged while ADR-0002 is a proposal.
+Everything under *What to build* is implemented, in five pull requests stacked in this order. They are to be merged in that order.
 
 | Step | Pull request |
 |---|---|
@@ -16,7 +16,7 @@ Everything under *What to build* is implemented, in five pull requests stacked i
 
 Where the code lives: `firefighter/api/incident_declaration.py` (preparing the body, the impacts, the steps after the answer), `firefighter/raid/incident_ticket.py` (the Jira step), `firefighter/slack/tasks/call_for_commander.py` (reminders and escalation).
 
-## To settle before accepting the ADR
+## Settled before the ADR was accepted
 
 - [x] **Monitor tags in the webhook.** Confirmed with a test monitor: `$TAGS[incident_category]` gives the value of the monitor's tag, and `$ALERT_PRIORITY` gives the priority as `P3`.
 - [x] **Two values for one tag key.** Observed: the webhook sends one value, the last in alphabetical order. A monitor tagged `env:prd` on data in `env:stg` sends `stg` in `$TAGS[env]`; tagged `env:zzz` on the same data, it sends `zzz`. Neither the monitor nor the data wins as such. Consequence: an alert must carry a single `env` value, so the setup guide asks for no `env` tag on a monitor whose data already carries one. In every test call the monitor was tagged too: a call where the `env` of the data is the only value was not observed, though the data's value was in `$TAGS` each time.
