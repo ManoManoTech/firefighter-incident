@@ -2,6 +2,20 @@
 
 Working notes for [ADR-0002](adr/0002-alert-webhooks-use-the-incidents-api.md): what to build, and what to settle before the decision is accepted. They are meant to become tickets, and to be removed once the work is done. The setup seen from Datadog is in [Incidents from Datadog alerts](../usage/datadog-alerts.md).
 
+## Status of the work
+
+Everything under *What to build* is implemented, in five pull requests stacked in this order. None is merged while ADR-0002 is a proposal.
+
+| Step | Pull request |
+|---|---|
+| Extract the Jira step from the Slack declaration form (no behaviour change) | #433 |
+| Jira reporter for a user without a Jira account | #434 |
+| Default flag on the incident category | #435 |
+| The route: complete incident, accepted fields, replacement on request | #436 |
+| No Commander at the declaration, the call for one, reminders and escalation | #437 |
+
+Where the code lives: `firefighter/api/incident_declaration.py` (preparing the body, the impacts, the steps after the answer), `firefighter/raid/incident_ticket.py` (the Jira step), `firefighter/slack/tasks/call_for_commander.py` (reminders and escalation).
+
 ## To settle before accepting the ADR
 
 - [x] **Monitor tags in the webhook.** Confirmed with a test monitor: `$TAGS[incident_category]` gives the value of the monitor's tag, and `$ALERT_PRIORITY` gives the priority as `P3`.
@@ -71,7 +85,7 @@ The announcement posted in the general incidents channel is sent once, before th
 
 - `created_by_email` is ignored. The creator is always the user of the bearer token. Today the field is required, and `CreatableSlugRelatedField` creates a user for an email it does not know: with it, a token lets its holder name anyone as the creator and add users.
 - `priority`: the priority value, as `P2` or `2`. An alternative to `priority_id`.
-- `environment`: the environment value, matched without regard to case. An alternative to `environment_id`.
+- `environment`: the environment value, matched without regard to case, or an alias of it. An alternative to `environment_id`.
 - `incident_category_id`: unchanged.
 
 ### 3. Replace instead of reject, on request
@@ -90,7 +104,6 @@ The mode shows in the call, and needs no configuration on the token. The answer 
 | Description | Longer than 1200 characters | Truncates it |
 | Priority | Missing, empty or unknown | Uses the default priority, the one flagged `default` |
 | Environment | Missing or empty | Uses the default environment |
-| Environment | An alias declared in the settings, such as `prod` for `PRD` | Reads it as the environment it stands for |
 | Environment | Unknown, such as a mistyped tag or the empty value of a group | Uses the default environment |
 | Category | Missing, unknown or disabled for creation | Uses the default category, the one flagged `default`; rejects the call when none is flagged |
 
@@ -98,11 +111,11 @@ An empty value counts as missing. A webhook always sends every field of its payl
 
 The three values that route the incident follow one rule: a priority, an environment or a category that is missing, empty or unknown is replaced by the default of its kind, and does not reject the call. The one exception is a deployment with no default category: there is then nothing to replace a category with. The default priority and the default environment are the ones the declaration forms preselect. A deployment whose default priority is high should know that an alert without a priority opens an incident at that priority, with what it brings: a Slack channel, invited responders and, where the priority asks for one, a post-mortem.
 
-The environment aliases are a setting, a mapping of alias to environment value that is empty by default: which names a deployment uses for its environments outside FireFighter is its own business, and nothing is built in. Without an alias, a value such as `prod` is unknown and gets the default environment.
+The environment aliases are a setting, `FF_API_ENVIRONMENT_ALIASES`, a mapping of alias to environment value such as `prod:PRD`, empty by default: which names a deployment uses for its environments outside FireFighter is its own business, and nothing is built in. An alias is read in both modes: it is a name the deployment declared, not a value to repair, and it is not reported as replaced. Without an alias, a value such as `prod` is unknown: rejected by default, and given the default environment with `on_invalid: replace`.
 
 When a value was replaced, a line added at the end of the description says which one.
 
-Rejected in both modes: a missing or invalid token, a body that is not valid JSON, an empty title, and an `on_invalid` that is neither of its two values. Rejected calls are logged with their `dedup_key`.
+Rejected in both modes: a missing or invalid token, a body that is not valid JSON, an empty title, and an `on_invalid` that is neither of its two values. A call rejected for its data is logged at warning level with its `dedup_key`; a call rejected for its token is not, since the body is not read.
 
 ### 4. Jira reporter for a user without a Jira account
 
@@ -133,7 +146,8 @@ Then post a message in the incident channel, addressed to the responders invited
 While the role is unassigned:
 
 - **Reminders.** The request is repeated in the channel every 15 minutes, for two hours. It stops as soon as someone takes the role, or when the incident is mitigated or closed.
-- **Escalation.** If nobody has taken the role, the on-call is notified through the PagerDuty integration: after 30 minutes for a P1, after two hours for a P2 or a P3. The delays are settings.
+- **Escalation.** If nobody has taken the role, the incident is escalated, once: after 30 minutes for a P1, after two hours for a P2 or a P3. A message in the channel says so and mentions the responders again, and the on-call of a PagerDuty service is notified, through the PagerDuty integration. That service is a setting, `FF_COMMANDER_CALL_ONCALL_SERVICE`, empty by default: without it, or without the PagerDuty integration, the escalation is the message alone. The delays are settings too (`FF_COMMANDER_CALL_*`).
+- **How it runs.** A periodic task, `slack.call_for_commander`, checks every five minutes, at any hour. A reminder does not mention the responders again: only the first call and the escalation do.
 - **No channel, no reminder.** A P4 or a P5 has no channel. Only P1 to P3 monitors opt in for now, so this case is left as it is.
 
 The condition is the missing Slack account, not Datadog: the message serves any machine that creates incidents through the route. It does not ask for the impacts or for the customer and seller references, which no modal changes after the declaration.
@@ -141,7 +155,7 @@ The condition is the missing Slack account, not Datadog: the message serves any 
 ## Order
 
 1. The points above are settled. The restriction by source address is decided but still has to be put in place, by the owners of the layer in front of FireFighter.
-2. Extract the Jira step (no behaviour change), then the Jira reporter fallback.
-3. Change the route: complete incident, accepted fields, replacement rules.
-4. The ownership message.
+2. Extract the Jira step (no behaviour change), then the Jira reporter fallback. Done: #433, #434.
+3. Change the route: complete incident, accepted fields, replacement rules. Done: #435, #436.
+4. The ownership message. Done: #437.
 5. Set up Datadog, and opt in one or two P3 monitors before any P1.

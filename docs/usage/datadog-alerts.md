@@ -1,7 +1,7 @@
 # Incidents from Datadog alerts
 
-!!! warning "Proposed, not available yet"
-    This page describes the setup decided in [ADR-0002](../architecture/adr/0002-alert-webhooks-use-the-incidents-api.md), which is still a proposal. The route does not behave this way yet: see the [implementation notes](../architecture/alert-incidents-implementation.md).
+!!! warning "Proposed, not released yet"
+    This page describes the setup decided in [ADR-0002](../architecture/adr/0002-alert-webhooks-use-the-incidents-api.md), which is still a proposal. The route behaves this way in pull requests that are not merged: see the [implementation notes](../architecture/alert-incidents-implementation.md).
 
 A Datadog monitor can open a FireFighter incident when it alerts. Datadog calls FireFighter through one webhook; each monitor says whether it opens incidents and, with its tags and its priority, where they go.
 
@@ -23,7 +23,8 @@ While the incident of a monitor is open, further alerts of that monitor create n
 3. Make `POST /api/v2/firefighter/incidents` reachable by Datadog, which calls from the internet. Publish that exact path and method only, and keep the rest of the API private.
 4. Restrict that route to the addresses Datadog calls from. Datadog publishes them in the `webhooks` section of `https://ip-ranges.<datadog site>`, for example `https://ip-ranges.datadoghq.eu`. This is done in front of FireFighter, not in FireFighter, at the outermost layer that sees Datadog's address: a CDN or an edge proxy if there is one, otherwise the gateway or the load balancer. A layer behind a proxy sees the address of the proxy. Then send a test alert and check that the call arrives.
 5. Check the restriction against that list on a schedule, and alert when they differ. The list changes rarely, but a stale restriction refuses Datadog's calls, and no incident is opened.
-6. Flag one incident category as the default, in the admin. It receives the alerts whose category is missing or unknown, so choose a general one, whose responders can take an incident nobody owns yet. Without a default category, such an alert is rejected and opens no incident.
+6. Set `FF_COMMANDER_CALL_ONCALL_SERVICE` to the id of the PagerDuty service whose on-call takes an incident nobody claimed, if you use the PagerDuty integration.
+7. Flag one incident category as the default, in the admin. It receives the alerts whose category is missing or unknown, so choose a general one, whose responders can take an incident nobody owns yet. Without a default category, such an alert is rejected and opens no incident.
 
 ## Set up Datadog, once
 
@@ -103,7 +104,7 @@ Set this on the monitor.
 - **Only P1 to P3 monitors opt in**, for now. Nothing enforces it: a P4 or P5 monitor that opts in creates an incident and a Jira ticket, without a Slack channel.
 - **The category is an id**, to look up in FireFighter: a category name is not unique and does not survive as a Datadog tag. The tag key is `incident_category` and not `category`, a common key that monitors may already use for something else.
 - **One monitor, one category.** A monitor that covers several services, through its query or a group by service, opens a single incident in the category of its tag, whichever service fired. When those services belong to different teams, use one monitor per team, each with its own `incident_category`.
-- **The environment is not set on the monitor.** It comes from the `env` of the data the monitor watches, when its query is scoped to one environment or grouped by `env`. A value FireFighter does not know is replaced by the default environment, unless the settings of FireFighter declare it as an alias, such as `prod` for `PRD`.
+- **The environment is not set on the monitor.** It comes from the `env` of the data the monitor watches, when its query is scoped to one environment or grouped by `env`. A value FireFighter does not know is replaced by the default environment, unless FireFighter declares it as an alias with the `FF_API_ENVIRONMENT_ALIASES` setting, such as `prod:PRD`.
 - **Add an `env:<environment value>` tag only when the query has no `env`.** Without it the incident gets the default environment. Never tag a monitor with a value other than the one of its data: Datadog then sends the last of the two in alphabetical order, which may not be the one you meant.
 - **Keep the name of the monitor short.** Datadog puts the priority, the transition and the group that fired in front of it in the title, as in `[P3] [Triggered on {env:prd}] name`, and FireFighter truncates a title at 128 characters. Do not repeat the group in the name: a monitor grouped by service whose name also contains the service shows it twice. The full name is always one click away, through the monitor link of the description.
 
@@ -113,6 +114,6 @@ Tag every monitor that opts in with `impact:true`, even when the opt-in is the m
 
 The incident has no Commander. FireFighter posts a message in the incident channel, asking one of the responders to take the role and to check the priority, the category, the title, the summary and the environment, which come from the monitor. When FireFighter had to replace a value, the summary says which one.
 
-Until someone takes the role, FireFighter repeats the request in the channel every 15 minutes, for two hours. If nobody has, it notifies the on-call: after 30 minutes for a P1, after two hours for a P2 or a P3.
+Until someone takes the role, FireFighter repeats the request in the channel every 15 minutes, for two hours. If nobody has, it escalates: after 30 minutes for a P1, after two hours for a P2 or a P3. The escalation is a message in the channel and, when the `FF_COMMANDER_CALL_ONCALL_SERVICE` setting names a PagerDuty service, a notification of its on-call. Set it: without it nobody is paged. The delays are settings too (`FF_COMMANDER_CALL_*`).
 
 The impacts stay *N/A*: nothing changes them after the declaration.
