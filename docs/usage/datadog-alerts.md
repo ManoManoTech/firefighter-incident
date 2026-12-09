@@ -22,8 +22,8 @@ While the incident of a monitor is open, further alerts of that monitor create n
 2. Create an API token for that user, and store it as a secret.
 3. Make `POST /api/v2/firefighter/incidents` reachable by Datadog, which calls from the internet. Publish that exact path and method only, and keep the rest of the API private.
 4. Restrict that route to the addresses Datadog calls from. Datadog publishes them in the `webhooks` section of `https://ip-ranges.<datadog site>`, for example `https://ip-ranges.datadoghq.eu`. This is done in front of FireFighter, not in FireFighter, at the outermost layer that sees Datadog's address: a CDN or an edge proxy if there is one, otherwise the gateway or the load balancer. A layer behind a proxy sees the address of the proxy. Then send a test alert and check that the call arrives.
-5. Flag one incident category as the default, in the admin. It receives the alerts whose category is missing or unknown, so choose a general one, whose responders can take an incident nobody owns yet. Without a default category, such an alert is rejected and opens no incident.
-6. Check the restriction against that list on a schedule, and alert when they differ. The list changes rarely, but a stale restriction refuses Datadog's calls, and no incident is opened.
+5. Check the restriction against that list on a schedule, and alert when they differ. The list changes rarely, but a stale restriction refuses Datadog's calls, and no incident is opened.
+6. Flag one incident category as the default, in the admin. It receives the alerts whose category is missing or unknown, so choose a general one, whose responders can take an incident nobody owns yet. Without a default category, such an alert is rejected and opens no incident.
 
 ## Set up Datadog, once
 
