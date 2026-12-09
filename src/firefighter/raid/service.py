@@ -21,20 +21,28 @@ RAID_DEFAULT_JIRA_QRAFT_USER_ID: str = settings.RAID_DEFAULT_JIRA_QRAFT_USER_ID
 
 
 def get_jira_user_from_user(user: User) -> JiraUser:
-    """Returns the JiraUser object for a given user, if it exists in DB or can be fetched on Jira API. Returns the default JiraUser if not found."""
+    """Returns the JiraUser object for a given user, if it exists in DB or can be fetched on Jira API. Returns the default JiraUser if not found.
+
+    The default Jira user is returned when the Jira API fails, and also when the user has no
+    Jira account: a service user that declares incidents through the API, for instance.
+    """
     try:
-        jira_user = jira_client.get_jira_user_from_user(user)
+        return jira_client.get_jira_user_from_user(user)
     except JiraAPIError:
         logger.exception(f"Could not find Jira user for {user.id}")
-
+    except (JiraUserNotFoundError, ValueError):
+        # No Jira account for this user, or no email to look one up with (ValueError).
+        # Expected for a service user, hence not logged as an error.
         logger.warning(f"User {user.id} has no Jira user")
-        try:
-            jira_user = jira_client.get_jira_user_from_jira_id(
-                RAID_DEFAULT_JIRA_QRAFT_USER_ID
-            )
-        except JiraUserNotFoundError:
-            logger.exception(
-                f"Could not find Jira user with account id {RAID_DEFAULT_JIRA_QRAFT_USER_ID}"
-            )
-            jira_user = JiraUser.objects.get(id=RAID_DEFAULT_JIRA_QRAFT_USER_ID)
+
+    logger.warning(f"Using the default Jira user in place of user {user.id}")
+    try:
+        jira_user = jira_client.get_jira_user_from_jira_id(
+            RAID_DEFAULT_JIRA_QRAFT_USER_ID
+        )
+    except JiraUserNotFoundError:
+        logger.exception(
+            f"Could not find Jira user with account id {RAID_DEFAULT_JIRA_QRAFT_USER_ID}"
+        )
+        jira_user = JiraUser.objects.get(id=RAID_DEFAULT_JIRA_QRAFT_USER_ID)
     return jira_user
