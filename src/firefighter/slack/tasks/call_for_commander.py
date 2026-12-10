@@ -160,11 +160,16 @@ def call_for_commander() -> None:
         )
         + 60
     )
+    # Counted from the call, not from the declaration: the channel of an incident, and the
+    # call with it, can come long after, when a P4 or a P5 is escalated to P1-P3.
+    recently_called = Message.objects.filter(
+        ff_type=SlackMessageIncidentCommanderCall.id, ts__gte=now - lookback
+    ).values("incident_id")
     incidents = (
         Incident.objects.filter(
             _status__lt=IncidentStatus.MITIGATED,
             conversation__isnull=False,
-            created_at__gte=now - lookback,
+            id__in=recently_called,
         )
         .select_related("priority", "incident_category", "conversation")
         .prefetch_related("roles_set__role_type", "roles_set__user__slack_user")

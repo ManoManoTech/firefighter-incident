@@ -447,12 +447,12 @@ class SlackMessageIncidentDeclaredAnnouncementGeneral(SlackMessageSurface):
 class SlackMessageIncidentCommanderCall(SlackMessageSurface):
     """Ask the responders of an incident that has no Commander to take the role.
 
-    Posted when the channel of such an incident opens: an incident declared by a machine through
-    the API, whose creator is a service user that holds no role. It mentions the user groups of
-    the incident category, the responders that were invited, and lists what to check, since
-    nobody chose the values the incident was declared with. The button opens the Update Roles
-    modal, the existing way to take a role. Self-contained, so that it does not depend on the
-    ordering of the other messages posted when the channel opens.
+    Posted when the channel of such an incident opens. It is the case of an incident declared by
+    a machine through the API, whose creator is a service user that holds no role, but the
+    message does not assume it: any incident without a Commander gets it. It mentions the user
+    groups of the incident category, the responders that were invited, and lists what to check.
+    The button opens the Update Roles modal, the existing way to take a role. Self-contained, so
+    that it does not depend on the ordering of the other messages posted when the channel opens.
     """
 
     id = "ff_incident_commander_call"
@@ -465,8 +465,8 @@ class SlackMessageIncidentCommanderCall(SlackMessageSurface):
 
     def get_text(self) -> str:
         return (
-            f"Incident #{self.incident.id} was declared automatically and has no "
-            "Commander: please take the Commander role."
+            f"Incident #{self.incident.id} has no Commander: "
+            "please take the Commander role."
         )
 
     def _mentions(self) -> str:
@@ -487,8 +487,7 @@ class SlackMessageIncidentCommanderCall(SlackMessageSurface):
     def get_blocks(self) -> list[Block]:
         mentions = self._mentions()
         text = (
-            ":rotating_light: This incident was declared automatically: nobody has looked "
-            "at it yet, and it has no *Commander*."
+            ":rotating_light: This incident has no *Commander*: nobody is leading it yet."
         )
         text += (
             f" {mentions}, one of you please take the role."
@@ -505,9 +504,9 @@ class SlackMessageIncidentCommanderCall(SlackMessageSurface):
                 elements=[
                     MarkdownTextObject(
                         text=(
-                            "Nobody chose what this incident was declared with. Please check "
-                            "its *priority* and *category* (Update status), and its *title*, "
-                            "*summary* and *environment* (Edit)."
+                            "Whoever takes the role, please check its *priority* and "
+                            "*category* (Update status), and its *title*, *summary* and "
+                            "*environment* (Edit): they may not have been chosen by a person."
                         )
                     )
                 ]

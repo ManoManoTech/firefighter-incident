@@ -63,7 +63,8 @@ def call_for_a_commander(
     """Ask the invited responders to take the Commander role when the incident has none.
 
     An incident declared by a person has its creator as Commander. One declared by a machine
-    through the API has none: its creator is a service user, which holds no role. The call is
+    through the API has none: its creator is a service user, which holds no role. The condition
+    is the missing Commander, whatever its cause, and the message does not say why. The call is
     repeated, then escalated, by the `slack.call_for_commander` task.
     """
     if incident.commander is not None:

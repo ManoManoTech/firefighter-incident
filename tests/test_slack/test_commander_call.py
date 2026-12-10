@@ -174,6 +174,8 @@ class TestCommanderCallMessages:
         text = blocks[0].to_dict()["text"]["text"]
         assert "<!subteam^S123>" in text
         assert "<!subteam^S456>" in text
+        # It does not say how the incident was declared: any incident without a Commander gets it
+        assert "automatically" not in text
         # And it says what to check, since nobody chose these values
         checklist = str(blocks[1].to_dict())
         for word in ("priority", "category", "title", "summary", "environment"):
@@ -302,6 +304,19 @@ class TestCallForCommanderTask:
         call_for_commander()
 
         send.assert_not_called()
+
+    def test_follows_an_incident_whose_channel_opened_long_after_its_declaration(
+        self, send: MagicMock
+    ) -> None:
+        """A P4 declared by an alert and escalated to P2 hours later: the delays run from the call."""
+        incident = self._incident(called_minutes_ago=16)
+        Incident.objects.filter(id=incident.id).update(
+            created_at=timezone.now() - timedelta(hours=9)
+        )
+
+        call_for_commander()
+
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
 
     def test_stops_once_someone_took_the_role(self, send: MagicMock) -> None:
         incident = self._incident(called_minutes_ago=60)

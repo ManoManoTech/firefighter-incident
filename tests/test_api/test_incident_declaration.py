@@ -751,6 +751,7 @@ class TestTheWholeDeclarationForALowPriority:
         assert response.status_code == 201, response.content
         incident = Incident.objects.get(id=response.json()["id"])
         assert incident.created_by == service_user
+        assert incident.commander is None
         # No channel for a P4
         channel_signal.send.assert_not_called()
         # A ticket, reported by the default reporter, with the impacts and the platform
