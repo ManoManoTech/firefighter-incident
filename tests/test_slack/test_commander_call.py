@@ -330,6 +330,17 @@ class TestCallForCommanderTask:
 
         send.assert_not_called()
 
+    @pytest.mark.parametrize("priority_value", [4, 5])
+    def test_stops_once_the_incident_is_lowered_to_p4_or_p5(
+        self, send: MagicMock, priority_value: int
+    ) -> None:
+        """Called for as a P2, then lowered while nobody had taken the role: no Commander is needed."""
+        self._incident(called_minutes_ago=125, priority_value=priority_value)
+
+        call_for_commander()
+
+        send.assert_not_called()
+
     def test_stops_once_the_incident_is_mitigated(self, send: MagicMock) -> None:
         self._incident(called_minutes_ago=60, status=IncidentStatus.MITIGATED)
 

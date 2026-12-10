@@ -11,7 +11,8 @@ as nobody has:
   message in the channel and, when a PagerDuty service is configured, a notification of the
   on-call.
 
-It stops as soon as someone takes the role, or when the incident is mitigated or closed. Unlike
+It stops as soon as someone takes the role, when the incident is mitigated or closed, or when
+it is lowered to P4 or P5, which need no Commander. Unlike
 the other reminders it runs at any hour: an incident without an owner does not wait for the
 office to open.
 """
@@ -45,6 +46,8 @@ if settings.ENABLE_SLACK:
 logger = logging.getLogger(__name__)
 
 HIGHEST_PRIORITY_VALUE = 1
+LOWEST_PRIORITY_WITH_A_COMMANDER = 3
+"""P1 to P3 are led by a Commander. A P4 or a P5 needs none: it has no channel either."""
 
 
 def _escalation_delay(incident: Incident) -> timedelta:
@@ -170,6 +173,8 @@ def call_for_commander() -> None:
             _status__lt=IncidentStatus.MITIGATED,
             conversation__isnull=False,
             id__in=recently_called,
+            # An incident lowered to P4 or P5 while nobody had taken the role is let go
+            priority__value__lte=LOWEST_PRIORITY_WITH_A_COMMANDER,
         )
         .select_related("priority", "incident_category", "conversation")
         .prefetch_related("roles_set__role_type", "roles_set__user__slack_user")
