@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import django_filters
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import (
     Count,
@@ -199,14 +200,22 @@ class IncidentCategory(models.Model):
     def get_absolute_url(self) -> str:
         return reverse("incidents:incident-category-detail", kwargs={"incident_category_id": self.id})
 
+    def clean(self) -> None:
+        super().clean()
+        if self.default and not self.enabled_create:
+            raise ValidationError({
+                "default": "The default incident category must be open to new incidents: it receives the incidents whose category cannot be used."
+            })
+
     @classmethod
     def get_default(cls) -> IncidentCategory | None:
-        """The category flagged as default, or None when no category is.
+        """The category flagged as default and open to new incidents, or None when there is none.
 
         Unlike the default priority and the default environment, a default category is
-        optional: a deployment may not have one.
+        optional: a deployment may not have one. A default category closed to new incidents,
+        which the admin refuses, counts as none.
         """
-        return cls.objects.filter(default=True).first()
+        return cls.objects.filter(default=True, enabled_create=True).first()
 
 
 class IncidentCategoryFilterSet(django_filters.FilterSet):
