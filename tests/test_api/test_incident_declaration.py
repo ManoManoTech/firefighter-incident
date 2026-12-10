@@ -35,6 +35,10 @@ from firefighter.incidents.models import (
 )
 from firefighter.incidents.models.impact import ImpactType, LevelChoices
 from firefighter.incidents.models.user import User
+from firefighter.jira_app.models import JiraUser
+from firefighter.raid.models import JiraTicket
+from firefighter.slack.factories import SlackUserFactory
+from firefighter.slack.models.user import SlackUser
 
 if TYPE_CHECKING:
     from pytest_django.fixtures import SettingsWrapper
@@ -580,3 +584,182 @@ class TestOpenChannelAndTicket:
 
         channel_signal.send.assert_called_once()
         jira_step.assert_not_called()
+
+
+@pytest.mark.django_db
+class TestNoAlertIsLostForItsData:
+    """With `on_invalid: replace`, what a webhook can get wrong never loses the alert."""
+
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    @pytest.mark.parametrize("description", [None, "", "   "])
+    def test_a_missing_or_empty_description_is_replaced(
+        api: APIClient, category: IncidentCategory, description: str | None
+    ) -> None:
+        body = _body(category, on_invalid="replace", description=description)
+        if description is None:
+            del body["description"]
+
+        response = api.post(URL, body, format="json")
+
+        assert response.status_code == 201, response.content
+        assert response.json()["replaced"] == ["description"]
+        incident = Incident.objects.get(id=response.json()["id"])
+        assert incident.description.startswith("Values replaced by default")
+
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    def test_a_missing_description_is_still_rejected_by_default(
+        api: APIClient, category: IncidentCategory
+    ) -> None:
+        body = _body(category)
+        del body["description"]
+
+        assert api.post(URL, body, format="json").status_code == 400
+
+    @staticmethod
+    def test_a_long_dedup_key_is_truncated_and_still_deduplicates(
+        api: APIClient, category: IncidentCategory, follow_up: MagicMock
+    ) -> None:
+        long_key = "datadog-monitor-" + "9" * 200
+        body = _body(category, on_invalid="replace", dedup_key=long_key)
+
+        first = api.post(URL, body, format="json")
+        second = api.post(URL, body, format="json")
+
+        assert first.status_code == 201, first.content
+        assert first.json()["replaced"] == ["dedup_key"]
+        incident = Incident.objects.get(id=first.json()["id"])
+        assert incident.dedup_key == long_key[:160]
+        # The same alert finds its incident again
+        assert second.status_code == 200, second.content
+        assert second.json()["id"] == incident.id
+        follow_up.assert_called_once()
+
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    def test_a_long_dedup_key_is_rejected_by_default(
+        api: APIClient, category: IncidentCategory
+    ) -> None:
+        response = api.post(URL, _body(category, dedup_key="k" * 161), format="json")
+
+        assert response.status_code == 400, response.content
+        assert "dedup_key" in str(response.json())
+
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    def test_a_category_closed_to_new_incidents_is_rejected_by_default(
+        api: APIClient, category: IncidentCategory
+    ) -> None:
+        category.enabled_create = False
+        category.save()
+
+        response = api.post(URL, _body(category), format="json")
+
+        assert response.status_code == 400, response.content
+        assert "closed to new incidents" in str(response.json())
+
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    def test_a_default_category_closed_to_new_incidents_is_not_used(
+        api: APIClient, default_category: IncidentCategory
+    ) -> None:
+        # The admin refuses this configuration; the route does not rely on it
+        IncidentCategory.objects.filter(id=default_category.id).update(
+            enabled_create=False
+        )
+
+        response = api.post(URL, _body(on_invalid="replace"), format="json")
+
+        assert response.status_code == 400, response.content
+        assert "no default incident category" in str(response.json())
+
+    @staticmethod
+    def test_failing_impacts_do_not_fail_the_declaration(
+        api: APIClient,
+        category: IncidentCategory,
+        follow_up: MagicMock,
+        mocker: MockerFixture,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A 500 here would be retried, and the retry would find the incident and stop there."""
+        mocker.patch(
+            "firefighter.api.views.incidents.save_not_applicable_impacts",
+            side_effect=RuntimeError("no N/A level"),
+        )
+        body = _body(category, dedup_key="datadog-monitor-5")
+
+        with caplog.at_level("ERROR", logger="firefighter.api.views.incidents"):
+            response = api.post(URL, body, format="json")
+
+        assert response.status_code == 201, response.content
+        assert "Could not save the impacts" in caplog.text
+        # The channel and the ticket still follow
+        follow_up.assert_called_once()
+
+
+@pytest.mark.django_db
+class TestTheWholeDeclarationForALowPriority:
+    """Nothing patched but Slack and Jira themselves: a P4 declared by a service user.
+
+    The service user has no Slack account, no Jira account and no email.
+    """
+
+    @staticmethod
+    def test_p4_gets_a_ticket_from_the_default_reporter_and_no_channel(
+        mocker: MockerFixture, settings: SettingsWrapper, category: IncidentCategory
+    ) -> None:
+        settings.ENABLE_RAID = True
+        service_user = UserFactory.create(email="")
+        service_user.user_permissions.add(
+            Permission.objects.get(codename="add_incident")
+        )
+        default_reporter = JiraUser.objects.create(
+            id=settings.RAID_DEFAULT_JIRA_QRAFT_USER_ID,
+            user=SlackUserFactory.create().user,
+        )
+
+        # The Jira API: no account for the service user, and an issue is created
+        lookup = mocker.patch("firefighter.raid.service.jira_client")
+        lookup.get_jira_user_from_user.side_effect = ValueError("Invalid username ''")
+        lookup.get_jira_user_from_jira_id.return_value = default_reporter
+        jira = mocker.patch("firefighter.raid.client.client")
+        jira.create_issue.side_effect = lambda **fields: {
+            "id": 4242,
+            "key": "INC-4242",
+            "project_key": "INC",
+            "assignee_id": None,
+            "reporter_id": fields["reporter"],
+            "description": fields["description"],
+            "summary": fields["summary"],
+            "issue_type": "Incident",
+            "business_impact": "",
+        }
+        mocker.patch("firefighter.raid.forms.jira_client")
+        # Slack: the channel signal, and the direct message of the Jira step
+        channel_signal = mocker.patch(
+            "firefighter.api.incident_declaration.create_incident_conversation"
+        )
+        direct_message = mocker.patch.object(SlackUser, "send_private_message")
+
+        client = APIClient()
+        client.force_authenticate(user=service_user)
+        response = client.post(
+            URL, _body(category, priority="P4", on_invalid="replace"), format="json"
+        )
+
+        assert response.status_code == 201, response.content
+        incident = Incident.objects.get(id=response.json()["id"])
+        assert incident.created_by == service_user
+        # No channel for a P4
+        channel_signal.send.assert_not_called()
+        # A ticket, reported by the default reporter, with the impacts and the platform
+        ticket = JiraTicket.objects.get(incident=incident)
+        assert ticket.reporter == default_reporter
+        assert ticket.impacts.count() == ImpactType.objects.count()
+        sent_to_jira = jira.create_issue.call_args.kwargs
+        assert sent_to_jira["priority"] == 4
+        assert sent_to_jira["platform"] == "platform-All"
+        assert sent_to_jira["environments"] == [incident.environment.value]
+        # The direct message of a P4 goes to the default reporter, not to a person concerned
+        direct_message.assert_called_once()

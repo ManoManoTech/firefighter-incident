@@ -12,6 +12,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from firefighter.api.incident_declaration import (
+    dedup_key_of,
     find_open_incident,
     open_channel_and_ticket,
     prepare_incident_payload,
@@ -388,7 +389,7 @@ class CreateIncidentViewSet(
         data: Mapping[str, object] = (
             request.data if isinstance(request.data, Mapping) else {}
         )
-        existing = find_open_incident(data.get("dedup_key"))
+        existing = find_open_incident(dedup_key_of(data))
         if existing is not None:
             return self._existing_incident_response(existing)
 
@@ -415,7 +416,15 @@ class CreateIncidentViewSet(
         if getattr(incident, "_idempotent_hit", False):
             return self._existing_incident_response(incident)
 
-        save_not_applicable_impacts(incident)
+        try:
+            save_not_applicable_impacts(incident)
+        except Exception:
+            # The incident exists: failing here would answer 500, and the retry of the
+            # caller would find the incident and stop there, leaving it without its
+            # channel and its ticket for good.
+            logger.exception(
+                f"Could not save the impacts of incident #{incident.id} declared through the API"
+            )
         headers = self.get_success_headers(serializer.data)
         return ProcessAfterResponse(
             {**serializer.data, "replaced": replaced},

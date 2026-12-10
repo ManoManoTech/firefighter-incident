@@ -7,6 +7,7 @@ the default environment, it is optional, so `get_default` returns None when ther
 from __future__ import annotations
 
 import pytest
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
 from firefighter.incidents.factories import IncidentCategoryFactory
@@ -44,3 +45,19 @@ class TestDefaultIncidentCategory:
         IncidentCategoryFactory.create(default=False)
 
         assert IncidentCategory.objects.filter(default=False).count() >= 2
+
+    @staticmethod
+    def test_a_category_closed_to_new_incidents_cannot_be_the_default() -> None:
+        IncidentCategory.objects.filter(default=True).update(default=False)
+        category = IncidentCategoryFactory.build(default=True, enabled_create=False)
+
+        # What the admin runs before saving
+        with pytest.raises(ValidationError, match="open to new incidents"):
+            category.clean()
+
+    @staticmethod
+    def test_a_default_category_closed_to_new_incidents_counts_as_none() -> None:
+        IncidentCategory.objects.filter(default=True).update(default=False)
+        IncidentCategoryFactory.create(default=True, enabled_create=False)
+
+        assert IncidentCategory.get_default() is None

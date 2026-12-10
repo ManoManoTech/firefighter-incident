@@ -41,6 +41,8 @@ ON_INVALID_CHOICES: Final = (ON_INVALID_REJECT, ON_INVALID_REPLACE)
 
 TITLE_MAX_LENGTH: Final = 128
 """Length of `Incident.title`."""
+DEDUP_KEY_MAX_LENGTH: Final = 160
+"""Length of `Incident.dedup_key`."""
 DESCRIPTION_MAX_LENGTH: Final = 1200
 """Length the declaration forms allow for a description. Applied when replacing bad data."""
 CHANNEL_MAX_PRIORITY_VALUE: Final = 3
@@ -77,8 +79,11 @@ def prepare_incident_payload(data: Mapping[str, Any]) -> tuple[dict[str, Any], l
     - `created_by_email` is dropped: the creator is the authenticated user.
 
     With `on_invalid: replace`, a priority, an environment or a category that is missing, empty
-    or unknown is replaced by the default of its kind, a title or a description that is too
-    long is truncated, and a line at the end of the description says what was replaced.
+    or unknown is replaced by the default of its kind, a title, a description or a `dedup_key`
+    that is too long is truncated, a missing description is replaced, and a line at the end of
+    the description says what was replaced.
+
+    Without it, a category closed to new incidents is refused, as in the declaration forms.
 
     Args:
         data: The body of the request.
@@ -113,8 +118,25 @@ def prepare_incident_payload(data: Mapping[str, Any]) -> tuple[dict[str, Any], l
     if replace:
         _replace_category(payload, replaced)
         _truncate_title(payload, replaced)
+        _truncate_dedup_key(payload, replaced)
         _finish_description(payload, replaced)
+    else:
+        _reject_closed_category(payload)
     return payload, replaced
+
+
+def dedup_key_of(data: Mapping[str, Any]) -> str | None:
+    """The `dedup_key` a request is looked up and stored with, or None when it has none.
+
+    With `on_invalid: replace` a key that is too long is truncated, here as in
+    `prepare_incident_payload`, so that the same request always finds its incident.
+    """
+    dedup_key = data.get("dedup_key")
+    if not isinstance(dedup_key, str) or not dedup_key:
+        return None
+    if data.get("on_invalid") == ON_INVALID_REPLACE:
+        return dedup_key[:DEDUP_KEY_MAX_LENGTH]
+    return dedup_key
 
 
 def _is_blank(value: Any) -> bool:
@@ -201,6 +223,7 @@ def _replace_category(payload: dict[str, Any], replaced: list[str]) -> None:
     if category is not None and category.enabled_create:
         return
 
+    # A default category closed to new incidents counts as none
     default_category = IncidentCategory.get_default()
     if default_category is None:
         # Nothing to replace it with: sending the incident to an arbitrary team would be worse
@@ -211,6 +234,25 @@ def _replace_category(payload: dict[str, Any], replaced: list[str]) -> None:
         })
     payload["incident_category_id"] = str(default_category.id)
     replaced.append("incident_category")
+
+
+def _reject_closed_category(payload: dict[str, Any]) -> None:
+    """Refuse a category closed to new incidents, as the declaration forms do."""
+    raw_id = payload.get("incident_category_id")
+    category = None if _is_blank(raw_id) else _get_by_id(IncidentCategory, raw_id)
+    if category is not None and not category.enabled_create:
+        raise ValidationError({
+            "incident_category_id": [
+                "This incident category is closed to new incidents."
+            ]
+        })
+
+
+def _truncate_dedup_key(payload: dict[str, Any], replaced: list[str]) -> None:
+    dedup_key = payload.get("dedup_key")
+    if isinstance(dedup_key, str) and len(dedup_key) > DEDUP_KEY_MAX_LENGTH:
+        payload["dedup_key"] = dedup_key[:DEDUP_KEY_MAX_LENGTH]
+        replaced.append("dedup_key")
 
 
 def _truncate_title(payload: dict[str, Any], replaced: list[str]) -> None:
@@ -226,10 +268,14 @@ def _replacement_note(replaced: list[str]) -> str:
 
 
 def _finish_description(payload: dict[str, Any], replaced: list[str]) -> None:
-    """Truncate the description if needed, and say at its end what was replaced."""
+    """Truncate the description if needed, and say at its end what was replaced.
+
+    A missing or empty description is replaced too: the note is then all there is.
+    """
     description = payload.get("description")
-    if not isinstance(description, str):
-        return
+    if not isinstance(description, str) or not description.strip():
+        description = ""
+        replaced.append("description")
 
     note = _replacement_note(replaced) if replaced else ""
     if len(description) + len(note) > DESCRIPTION_MAX_LENGTH:
@@ -237,7 +283,7 @@ def _finish_description(payload: dict[str, Any], replaced: list[str]) -> None:
         note = _replacement_note(replaced)
         room = DESCRIPTION_MAX_LENGTH - len(note) - 1
         description = description[:room].rstrip() + ELLIPSIS
-    payload["description"] = description + note
+    payload["description"] = (description + note).strip()
 
 
 def not_applicable_impacts() -> dict[str, ImpactLevel]:
