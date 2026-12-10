@@ -147,10 +147,10 @@ Then post a message in the incident channel, addressed to the responders invited
 
 While the role is unassigned:
 
-- **Reminders.** The request is repeated in the channel every 15 minutes, for two hours. It stops as soon as someone takes the role, or when the incident is mitigated or closed.
+- **Reminders.** The request is repeated in the channel every 15 minutes, for two hours. It stops as soon as someone takes the role, when the incident is mitigated or closed, or when it is lowered to P4 or P5.
 - **Escalation.** If nobody has taken the role, the incident is escalated, once: after 30 minutes for a P1, after two hours for a P2 or a P3. A message in the channel says so and mentions the responders again, and the on-call of a PagerDuty service is notified, through the PagerDuty integration. That service is a setting, `FF_COMMANDER_CALL_ONCALL_SERVICE`, empty by default: without it, or without the PagerDuty integration, the escalation is the message alone. The delays are settings too (`FF_COMMANDER_CALL_*`).
 - **How it runs.** A periodic task, `slack.call_for_commander`, checks every five minutes, at any hour. A reminder does not mention the responders again: only the first call and the escalation do.
-- **No channel, no reminder.** A P4 or a P5 has no channel. Only P1 to P3 monitors opt in for now, so this case is left as it is.
+- **A P4 or a P5 needs no Commander.** It has no channel, so no call is made. If it is raised to P1 to P3 later, the call comes with its channel and the delays run from the call. If an incident is lowered to P4 or P5 while nobody has taken the role, the reminders and the escalation stop.
 
 The condition is the missing Commander, not Datadog nor the route: the message does not say how the incident was declared, and an incident declared by a person that has no Commander gets the call, its reminders and its escalation too. It does not ask for the impacts or for the customer and seller references, which no modal changes after the declaration.
 
