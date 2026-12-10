@@ -102,6 +102,8 @@ The mode shows in the call, and needs no configuration on the token. The answer 
 | Title | Longer than 128 characters | Truncates it |
 | Title | Shorter than the 10 characters the declaration form asks for | Accepts it |
 | Description | Longer than 1200 characters | Truncates it |
+| Description | Missing or empty | Replaces it: the line saying what was replaced is then all there is |
+| `dedup_key` | Longer than 160 characters | Truncates it, when looking the incident up as when storing it |
 | Priority | Missing, empty or unknown | Uses the default priority, the one flagged `default` |
 | Environment | Missing or empty | Uses the default environment |
 | Environment | Unknown, such as a mistyped tag or the empty value of a group | Uses the default environment |
@@ -115,7 +117,7 @@ The environment aliases are a setting, `FF_API_ENVIRONMENT_ALIASES`, a mapping o
 
 When a value was replaced, a line added at the end of the description says which one.
 
-Rejected in both modes: a missing or invalid token, a body that is not valid JSON, an empty title, and an `on_invalid` that is neither of its two values. A call rejected for its data is logged at warning level with its `dedup_key`; a call rejected for its token is not, since the body is not read.
+Rejected in both modes: a missing or invalid token, a body that is not valid JSON, an empty title, and an `on_invalid` that is neither of its two values. Also rejected with `on_invalid: replace`, for lack of anything to replace with: a category that cannot be used when no default category is flagged, or when the flagged one is closed to new incidents (which the admin refuses), and a priority or an environment that cannot be used on a deployment that flags no default one, which the declaration forms need too. In the default mode, a category closed to new incidents is rejected, as in the declaration forms. A call rejected for its data is logged at warning level with its `dedup_key`; a call rejected for its token is not, since the body is not read.
 
 ### 4. Jira reporter for a user without a Jira account
 
@@ -123,7 +125,7 @@ The reporter of the Jira ticket is the creator's Jira account. A service user ha
 
 ### 5. The ownership message
 
-`Incident.objects.declare()` gives every required role to the creator. When the creator has no Slack account, the roles are left unassigned instead: a service user as Commander is worse than no Commander.
+`Incident.objects.declare()` gives every required role to the creator. When the creator has no Slack account, the roles are left unassigned instead: a service user as Commander is worse than no Commander. The test is the Slack account, not the token: a person who declares through the route with a Slack account is made Commander. And FireFighter links a creator to the Slack account of its email when a channel opens, so the service user must have no email that Slack knows.
 
 | Feature | With a service user as Commander | With no Commander |
 |---|---|---|
@@ -150,7 +152,13 @@ While the role is unassigned:
 - **How it runs.** A periodic task, `slack.call_for_commander`, checks every five minutes, at any hour. A reminder does not mention the responders again: only the first call and the escalation do.
 - **No channel, no reminder.** A P4 or a P5 has no channel. Only P1 to P3 monitors opt in for now, so this case is left as it is.
 
-The condition is the missing Slack account, not Datadog: the message serves any machine that creates incidents through the route. It does not ask for the impacts or for the customer and seller references, which no modal changes after the declaration.
+The condition is the missing Commander, not Datadog nor the route: the message does not say how the incident was declared, and an incident declared by a person that has no Commander gets the call, its reminders and its escalation too. It does not ask for the impacts or for the customer and seller references, which no modal changes after the declaration.
+
+## Known limits
+
+- **A worker that stops between the answer and what follows it.** The Slack channel and the Jira ticket are created after the answer, in the same worker. If it stops in between, the incident exists without them, the next call with its `dedup_key` finds it and creates nothing, and nothing is logged. Not repaired today: it would take a periodic task that looks for open incidents declared through the route with no ticket, or no channel for P1 to P3.
+- **A failure while saving the impacts** is logged and does not fail the declaration: the incident then has no impacts, and its channel and ticket are still created.
+- **The read API.** The category of an incident gains a `default` field in every answer, and so a column in the exports that ask for every field. The export with a frozen list of columns is unchanged.
 
 ## Order
 

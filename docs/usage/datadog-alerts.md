@@ -14,11 +14,11 @@ A Datadog monitor can open a FireFighter incident when it alerts. Datadog calls 
 | A Jira ticket, linked to the incident | Always |
 | A Slack channel, with the responders linked to the category invited | P1–P3 only |
 
-While the incident of a monitor is open, further alerts of that monitor create nothing. Once it is closed, the next alert opens a new incident. FireFighter does not close the incident when the alert recovers: the responders do.
+While the incident of a monitor is open, further alerts of that monitor create nothing. Once it is past *Mitigated*, in post-mortem or closed, the next alert opens a new incident. FireFighter does not close the incident when the alert recovers: the responders do.
 
 ## Set up FireFighter, once
 
-1. Create a user for the integration, with the `incidents.add_incident` permission and nothing else.
+1. Create a user for the integration, with the `incidents.add_incident` permission and nothing else. Give it no email, or one that Slack does not know: FireFighter links a creator to the Slack account of its email, and a creator with a Slack account is made Commander of the incidents it declares.
 2. Create an API token for that user, and store it as a secret.
 3. Make `POST /api/v2/firefighter/incidents` reachable by Datadog, which calls from the internet. Publish that exact path and method only, and keep the rest of the API private.
 4. Restrict that route to the addresses Datadog calls from. Datadog publishes them in the `webhooks` section of `https://ip-ranges.<datadog site>`, for example `https://ip-ranges.datadoghq.eu`. This is done in front of FireFighter, not in FireFighter, at the outermost layer that sees Datadog's address: a CDN or an edge proxy if there is one, otherwise the gateway or the load balancer. A layer behind a proxy sees the address of the proxy. Then send a test alert and check that the call arrives.

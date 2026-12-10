@@ -29,7 +29,7 @@ A Datadog webhook creates incidents by calling `POST /api/v2/firefighter/inciden
 
 ### 2. The route creates a complete incident
 
-One call creates what a Slack declaration creates: the incident, its impacts, a Jira ticket linked to it for every priority and, for P1–P3 only, a Slack channel. The route and the Slack declaration share these steps: neither has its own copy. This changes the route for every caller, not only for alerts. It has no callers today: on the deployment this was written for, no incident was ever created through it, and no API token in use is allowed to create incidents. Reading incidents on the same path, with `GET`, is used and does not change.
+One call creates what a Slack declaration creates: the incident, its impacts, a Jira ticket linked to it for every priority and, for P1–P3 only, a Slack channel. The route and the Slack declaration share these steps: neither has its own copy. This changes the route for every caller, not only for alerts. It has no callers today: on the deployment this was written for, no incident was ever created through it, and no API token in use is allowed to create incidents. Reading incidents on the same path, with `GET`, is used and keeps its behaviour; the category it returns gains one field, its default flag.
 
 Nobody assesses the impacts of an alert, so they are recorded as *N/A*.
 
@@ -41,7 +41,7 @@ A webhook cannot read that answer. Datadog does not retry a client error: an ale
 
 ### 4. One open incident per monitor
 
-The `dedup_key` identifies the monitor. Retries, re-notifications and a flapping monitor return the open incident; once it is closed, the next alert opens a new one. A multi-alert monitor calls the webhook once for each group that fires: the first call opens the incident, and a call for another group while it is open creates nothing.
+The `dedup_key` identifies the monitor. Retries, re-notifications and a flapping monitor return the open incident; once it is past *Mitigated*, in post-mortem or closed, the next alert opens a new one. A multi-alert monitor calls the webhook once for each group that fires: the first call opens the incident, and a call for another group while it is open creates nothing.
 
 ### 5. Monitors opt in, and carry their own routing
 
@@ -51,7 +51,7 @@ There is a single webhook. The priority, the category and the environment of the
 
 ### 6. Responders take ownership
 
-The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. No Commander is assigned at the declaration: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call.
+The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. A creator without a Slack account, as a service user is, is not given the Commander role: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call.
 
 ### Not decided here
 
