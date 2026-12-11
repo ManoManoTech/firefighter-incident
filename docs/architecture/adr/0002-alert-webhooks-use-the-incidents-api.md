@@ -51,7 +51,7 @@ There is a single webhook. The priority, the category and the environment of the
 
 ### 6. Responders take ownership
 
-The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. A creator without a Slack account, as a service user is, is not given the Commander role: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call.
+The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. A creator flagged as a bot, as a service user is, is not given the Commander role: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call.
 
 ### Not decided here
 
@@ -99,7 +99,7 @@ The creator of the incident is always the user of the token, a service user, and
 
 - A noisy monitor that opts in opens real incidents and invites people. The opt-in and the limit to P1–P3 are the only guards, and the limit is a convention that nothing enforces.
 - The request for replacement is a field of the webhook: if it is left out, alerts with imperfect data are rejected. The monitoring of rejections is what reveals it.
-- The Slack channel and the Jira ticket are created after the answer: if one fails, the incident exists and the webhook already got its answer. Failures need monitoring.
+- The Slack channel and the Jira ticket are created after the answer, by a background task: if one fails, the incident exists and the webhook already got its answer. The task tries again, and a later alert of the same monitor completes an incident left without them; a failure that lasts needs monitoring.
 - The route has to be reachable from the internet. Two guards protect it: the token, and a restriction of the route to the source addresses that Datadog publishes for its webhooks, enforced in front of FireFighter. A leaked token alone is then not enough, and what it allows is limited to creating incidents in the name of the service user, until it is revoked. The published addresses can change: the restriction has to be checked against them, or Datadog's calls are refused.
 - The design relies on Datadog behaviour. Most of it was observed with real monitors calling a test webhook; one part was not: opting a monitor in by a tag alone, through a notification rule. The decision does not depend on it, since the mention in the monitor message was observed to work. What was observed is recorded in the implementation notes.
 

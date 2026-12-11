@@ -18,7 +18,7 @@ While the incident of a monitor is open, further alerts of that monitor create n
 
 ## Set up FireFighter, once
 
-1. Create a user for the integration, with the `incidents.add_incident` permission and nothing else. Give it no email, or one that Slack does not know: FireFighter links a creator to the Slack account of its email, and a creator with a Slack account is made Commander of the incidents it declares.
+1. Create a user for the integration, with the `incidents.add_incident` permission and nothing else, and tick its **bot** flag in the back-office. A bot holds no role: the incidents it declares have no Commander until a responder takes the role. Without the flag, the integration is made Commander of every incident it declares, and nobody is asked to take over.
 2. Create an API token for that user, and store it as a secret.
 3. Make `POST /api/v2/firefighter/incidents` reachable by Datadog, which calls from the internet. Publish that exact path and method only, and keep the rest of the API private.
 4. Restrict that route to the addresses Datadog calls from. Datadog publishes them in the `webhooks` section of `https://ip-ranges.<datadog site>`, for example `https://ip-ranges.datadoghq.eu`. This is done in front of FireFighter, not in FireFighter, at the outermost layer that sees Datadog's address: a CDN or an edge proxy if there is one, otherwise the gateway or the load balancer. A layer behind a proxy sees the address of the proxy. Then send a test alert and check that the call arrives.

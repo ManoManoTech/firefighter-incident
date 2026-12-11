@@ -14,7 +14,7 @@ Everything under *What to build* is implemented, in five pull requests stacked i
 | The route: complete incident, accepted fields, replacement on request | #436 |
 | No Commander at the declaration, the call for one, reminders and escalation | #437 |
 
-Where the code lives: `firefighter/api/incident_declaration.py` (preparing the body, the impacts, the steps after the answer), `firefighter/raid/incident_ticket.py` (the Jira step), `firefighter/slack/tasks/call_for_commander.py` (reminders and escalation).
+Where the code lives: `firefighter/api/incident_declaration.py` (preparing the body, the impacts, the steps after the answer), `firefighter/api/tasks.py` (the task that runs those steps), `firefighter/raid/incident_ticket.py` (the Jira step), `firefighter/slack/tasks/call_for_commander.py` (reminders and escalation).
 
 ## Settled before the ADR was accepted
 
@@ -49,7 +49,9 @@ Read from existing monitors and the alert events they produced, before the test 
 | Jira ticket | No | Yes, for every priority, linked to the incident |
 | `dedup_key` | An open match returns 200 | Unchanged, and checked before anything else: a match creates no impacts, channel or ticket |
 
-The route still answers 201 as soon as the incident and its impacts are saved. The Slack channel and the Jira ticket are created after the answer, as the channel is today. If one fails, it is logged at error level.
+The route still answers 201 as soon as the incident and its impacts are saved. The Slack channel and the Jira ticket are created after the answer, by a Celery task, `api.open_incident_channel_and_ticket`, queued once the incident is committed. No web worker waits for Slack or Jira, so a burst of alerts does not hold them all.
+
+The task can run any number of times for one incident: it skips the channel when the incident has one, and the ticket when it has one, and two runs at the same time are reduced to one. If a step fails, it is logged at error level, and the task runs again after a minute, three times at most. A later call with the same `dedup_key` still answers 200 and creates no incident, but queues the task again when it finds the incident without its channel or its ticket: a retry or a re-notification of the monitor repairs what a stopped worker or an outage left undone.
 
 The steps of the Slack declaration are reused:
 
@@ -103,7 +105,9 @@ The mode shows in the call, and needs no configuration on the token. The answer 
 | Title | Shorter than the 10 characters the declaration form asks for | Accepts it |
 | Description | Longer than 1200 characters | Truncates it |
 | Description | Missing or empty | Replaces it: the line saying what was replaced is then all there is |
-| `dedup_key` | Longer than 160 characters | Truncates it, when looking the incident up as when storing it |
+| `dedup_key` | Longer than 160 characters | Truncates it, when looking the incident up as when storing it. Two keys that share their first 160 characters are then one key: keep the part that identifies the monitor at the start |
+| `dedup_key` | Empty, or only spaces | Drops it: the incident is declared without a key, so a retry creates another one |
+| `priority_id` or `environment_id` | Unknown, with a valid `priority` or `environment` beside it | Uses the valid value |
 | Priority | Missing, empty or unknown | Uses the default priority, the one flagged `default` |
 | Environment | Missing or empty | Uses the default environment |
 | Environment | Unknown, such as a mistyped tag or the empty value of a group | Uses the default environment |
@@ -113,11 +117,13 @@ An empty value counts as missing. A webhook always sends every field of its payl
 
 The three values that route the incident follow one rule: a priority, an environment or a category that is missing, empty or unknown is replaced by the default of its kind, and does not reject the call. The one exception is a deployment with no default category: there is then nothing to replace a category with. The default priority and the default environment are the ones the declaration forms preselect. A deployment whose default priority is high should know that an alert without a priority opens an incident at that priority, with what it brings: a Slack channel, invited responders and, where the priority asks for one, a post-mortem.
 
-The environment aliases are a setting, `FF_API_ENVIRONMENT_ALIASES`, a mapping of alias to environment value such as `prod:PRD`, empty by default: which names a deployment uses for its environments outside FireFighter is its own business, and nothing is built in. An alias is read in both modes: it is a name the deployment declared, not a value to repair, and it is not reported as replaced. Without an alias, a value such as `prod` is unknown: rejected by default, and given the default environment with `on_invalid: replace`.
+The environment aliases are a setting, `FF_API_ENVIRONMENT_ALIASES`, a mapping of alias to environment value such as `prod:PRD`, empty by default: which names a deployment uses for its environments outside FireFighter is its own business, and nothing is built in. An alias is read in both modes: it is a name the deployment declared, not a value to repair, and it is not reported as replaced. Without an alias, a value such as `prod` is unknown: rejected by default, and given the default environment with `on_invalid: replace`. A pair that cannot be read is left out with a warning in the logs and does not stop the application; an alias of an environment that does not exist is reported, at warning level, when a call uses it.
 
 When a value was replaced, a line added at the end of the description says which one.
 
-Rejected in both modes: a missing or invalid token, a body that is not valid JSON, an empty title, and an `on_invalid` that is neither of its two values. Also rejected with `on_invalid: replace`, for lack of anything to replace with: a category that cannot be used when no default category is flagged, or when the flagged one is closed to new incidents (which the admin refuses), and a priority or an environment that cannot be used on a deployment that flags no default one, which the declaration forms need too. In the default mode, a category closed to new incidents is rejected, as in the declaration forms. A call rejected for its data is logged at warning level with its `dedup_key`; a call rejected for its token is not, since the body is not read.
+The `dedup_key` is read as it is stored, as text and without the spaces around it, in both modes.
+
+Rejected in both modes: a missing or invalid token, a body that is not valid JSON, an empty title, and an `on_invalid` that is neither of its two values. An empty `dedup_key` is rejected in the default mode only. Also rejected with `on_invalid: replace`, for lack of anything to replace with: a category that cannot be used when no default category is flagged, or when the flagged one is closed to new incidents (which the admin refuses), and a priority or an environment that cannot be used on a deployment that flags no default one, which the declaration forms need too. In the default mode, a category closed to new incidents is rejected, as in the declaration forms. A call rejected for its data is logged at warning level with its `dedup_key`; a call rejected for its token is not, since the body is not read.
 
 ### 4. Jira reporter for a user without a Jira account
 
@@ -125,7 +131,7 @@ The reporter of the Jira ticket is the creator's Jira account. A service user ha
 
 ### 5. The ownership message
 
-`Incident.objects.declare()` gives every required role to the creator. When the creator has no Slack account, the roles are left unassigned instead: a service user as Commander is worse than no Commander. The test is the Slack account, not the token: a person who declares through the route with a Slack account is made Commander. And FireFighter links a creator to the Slack account of its email when a channel opens, so the service user must have no email that Slack knows.
+`Incident.objects.declare()` gives every required role to the creator. When the creator is flagged as a bot (`User.bot`), the roles are left unassigned instead, all of them and not only Commander: a service user as Commander is worse than no Commander. The test is the flag, not the token and not the Slack account: a person who declares through the route is made Commander, whether or not FireFighter has linked them to Slack yet, and a service user whose email Slack happens to know stays without roles. A bot is not looked up in Slack when the channel opens.
 
 | Feature | With a service user as Commander | With no Commander |
 |---|---|---|
@@ -134,7 +140,7 @@ The reporter of the Jira ticket is the creator's Jira account. A service user ha
 | Assignee of the post-mortem ticket | Looks for the service user in Jira, fails and logs it | Skipped |
 | *Role assigned to you* direct message | Reads the Slack account of the service user | Not sent |
 
-To check while doing this: `incident_created_roles_dm` reads `role.user.slack_user`, which raises for a user without a Slack account instead of returning nothing.
+`incident_created_roles_dm` read `role.user.slack_user`, which raised for a user without a Slack account instead of returning nothing: fixed with the route.
 
 Then post a message in the incident channel, addressed to the responders invited through the category. It asks one of them to take the Commander role, with a button that opens the *Update roles* modal, the existing way to take a role, and lists what to check:
 
@@ -149,14 +155,17 @@ While the role is unassigned:
 
 - **Reminders.** The request is repeated in the channel every 15 minutes, for two hours. It stops as soon as someone takes the role, when the incident is mitigated or closed, or when it is lowered to P4 or P5.
 - **Escalation.** If nobody has taken the role, the incident is escalated, once: after 30 minutes for a P1, after two hours for a P2 or a P3. A message in the channel says so and mentions the responders again, and the on-call of a PagerDuty service is notified, through the PagerDuty integration. That service is a setting, `FF_COMMANDER_CALL_ONCALL_SERVICE`, empty by default: without it, or without the PagerDuty integration, the escalation is the message alone. The delays are settings too (`FF_COMMANDER_CALL_*`).
+- **After the escalation**, the reminders go on until their two hours are over: a P1 escalated after 30 minutes is still reminded, since nobody has taken the role yet.
 - **How it runs.** A periodic task, `slack.call_for_commander`, checks every five minutes, at any hour. A reminder does not mention the responders again: only the first call and the escalation do.
-- **A P4 or a P5 needs no Commander.** It has no channel, so no call is made. If it is raised to P1 to P3 later, the call comes with its channel and the delays run from the call. If an incident is lowered to P4 or P5 while nobody has taken the role, the reminders and the escalation stop.
+- **What it survives.** If the first call could not be posted when the channel opened, the task posts it. One run handles an incident at a time, and a run that waited more than five minutes is dropped, so runs that pile up behind a restarted worker send nothing twice. The escalation is recorded before the on-call is notified: if the message cannot be posted afterwards, the on-call is not notified again. An archived channel is left out.
+- **A P4 or a P5 needs no Commander.** It has no channel, so no call is made. If it is raised to P1 to P3 later, the call comes with its channel and the delays run from the call. If an incident is lowered to P4 or P5 while nobody has taken the role, the reminders and the escalation stop. Raised again to P1 to P3, still without a Commander, it is called for again, and the delays run from that new call.
 
 The condition is the missing Commander, not Datadog nor the route: the message does not say how the incident was declared, and an incident declared by a person that has no Commander gets the call, its reminders and its escalation too. It does not ask for the impacts or for the customer and seller references, which no modal changes after the declaration.
 
 ## Known limits
 
-- **A worker that stops between the answer and what follows it.** The Slack channel and the Jira ticket are created after the answer, in the same worker. If it stops in between, the incident exists without them, the next call with its `dedup_key` finds it and creates nothing, and nothing is logged. Not repaired today: it would take a periodic task that looks for open incidents declared through the route with no ticket, or no channel for P1 to P3.
+- **An incident left without its channel or its ticket.** The task that creates them runs again three times, then gives up and logs an error. After that, only another call with the same `dedup_key` completes the incident: a monitor that does not re-notify, or an incident declared without a key, stays incomplete until someone notices the error.
+- **A task that cannot be queued**, when the broker is down, is logged at error level and does not fail the declaration. The same repair applies.
 - **A failure while saving the impacts** is logged and does not fail the declaration: the incident then has no impacts, and its channel and ticket are still created.
 - **The read API.** The category of an incident gains a `default` field in every answer, and so a column in the exports that ask for every field. The export with a frozen list of columns is unchanged.
 
