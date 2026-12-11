@@ -114,6 +114,6 @@ Tag every monitor that opts in with `impact:true`, even when the opt-in is the m
 
 The incident has no Commander. FireFighter posts a message in the incident channel, asking one of the responders to take the role and to check the priority, the category, the title, the summary and the environment, which come from the monitor. When FireFighter had to replace a value, the summary says which one.
 
-Until someone takes the role, FireFighter repeats the request in the channel: every 15 minutes for two hours for a P1 or a P2, every 30 minutes with no end for a P3. If nobody has, it escalates a P1 after 30 minutes and a P2 after two hours. A P3 is never escalated. The escalation is a message in the channel and, when the `FF_COMMANDER_CALL_ONCALL_SERVICE` setting names a PagerDuty service, a notification of its on-call. Set it: without it nobody is paged. The delays are settings too (`FF_COMMANDER_CALL_*`).
+Until someone takes the role, FireFighter repeats the request in the channel: every 15 minutes for two hours for a P1 or a P2, every 30 minutes with no end for a P3, during office hours only. If nobody has, it escalates a P1 after 30 minutes and a P2 after two hours. A P3 is never escalated. The escalation is a message in the channel and, when the `FF_COMMANDER_CALL_ONCALL_SERVICE` setting names a PagerDuty service, a notification of its on-call. Set it: without it nobody is paged. The delays are settings too (`FF_COMMANDER_CALL_*`).
 
 The impacts stay *N/A*: nothing changes them after the declaration.
