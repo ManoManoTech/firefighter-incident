@@ -4,6 +4,7 @@ import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Never
 
+from django.db import transaction
 from django.db.models import Prefetch, QuerySet
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
 from rest_framework import mixins, status, viewsets
@@ -14,7 +15,7 @@ from rest_framework.response import Response
 from firefighter.api.incident_declaration import (
     dedup_key_of,
     find_open_incident,
-    open_channel_and_ticket,
+    needs_channel_or_ticket,
     prepare_incident_payload,
     save_not_applicable_impacts,
 )
@@ -22,6 +23,7 @@ from firefighter.api.serializers import (
     IncidentCreateRequestSerializer,
     IncidentSerializer,
 )
+from firefighter.api.tasks import open_incident_channel_and_ticket
 from firefighter.api.views._base import AdvancedGenericViewSet
 from firefighter.incidents.models.incident import Incident, IncidentFilterSet
 from firefighter.incidents.models.incident_cost import IncidentCost
@@ -138,17 +140,24 @@ return different columns. An explicit list avoids that as well.
 """
 
 
-class ProcessAfterResponse(Response):
-    """Custom DRF Response, to run the rest of the declaration after creating the incident and returning HTTP 201.
+def _queue_channel_and_ticket(incident: Incident) -> None:
+    """Queue the Slack channel (P1 to P3) and the Jira ticket of an incident, once it is committed.
 
-    The Slack channel (P1 to P3) and the Jira ticket are created once the caller has its
-    answer, so that a slow Slack or Jira never delays it.
+    They are created by a Celery task, so that the caller has its answer whatever Slack and
+    Jira do, and no web worker waits for them.
     """
 
-    def close(self) -> None:
-        super().close()
-        incident = Incident.objects.get(id=self.data["id"])
-        open_channel_and_ticket(incident)
+    def queue() -> None:
+        try:
+            open_incident_channel_and_ticket.delay(incident.id)
+        except Exception:
+            # The incident exists: answering 500 would not create its channel either. The
+            # next call with the same dedup_key queues it again.
+            logger.exception(
+                f"Could not queue the Slack channel and the Jira ticket of incident #{incident.id} declared through the API"
+            )
+
+    transaction.on_commit(queue)
 
 
 @extend_schema(
@@ -425,15 +434,20 @@ class CreateIncidentViewSet(
             logger.exception(
                 f"Could not save the impacts of incident #{incident.id} declared through the API"
             )
+        _queue_channel_and_ticket(incident)
         headers = self.get_success_headers(serializer.data)
-        return ProcessAfterResponse(
+        return Response(
             {**serializer.data, "replaced": replaced},
             status=status.HTTP_201_CREATED,
             headers=headers,
         )
 
     def _existing_incident_response(self, incident: Incident) -> Response:
-        """HTTP 200 with a plain Response: `ProcessAfterResponse` would open a channel and a ticket again."""
+        """HTTP 200: nothing is created. An incident left without its channel or its ticket is completed."""
+        if needs_channel_or_ticket(incident):
+            # The first follow-up did not finish (a worker stopped, Slack or Jira were down):
+            # a retry or a re-notification of the caller is what repairs it
+            _queue_channel_and_ticket(incident)
         data = self.get_serializer(incident).data
         return Response({**data, "replaced": []}, status=status.HTTP_200_OK)
 

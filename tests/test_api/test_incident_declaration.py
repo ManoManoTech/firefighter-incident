@@ -7,8 +7,8 @@ The route declares a complete incident, for a machine such as an alerting webhoo
 - the impacts are recorded as N/A, and the Slack channel and the Jira ticket follow the answer;
 - by default a value that cannot be used is rejected; with `on_invalid: replace` it is replaced.
 
-The steps that follow the answer (`open_channel_and_ticket`) are patched in the tests of the
-route, and tested on their own at the end.
+The steps that follow the answer (`open_channel_and_ticket`, run by a Celery task) are patched
+in the tests of the route, and tested on their own at the end.
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ from firefighter.api.incident_declaration import (
     TITLE_MAX_LENGTH,
     open_channel_and_ticket,
 )
+from firefighter.api.tasks import open_incident_channel_and_ticket
+from firefighter.firefighter.settings.components.api import _parse_environment_aliases
 from firefighter.incidents.enums import IncidentStatus
 from firefighter.incidents.factories import IncidentFactory, UserFactory
 from firefighter.incidents.models import (
@@ -63,10 +65,41 @@ def api(service_user: User) -> APIClient:
     return client
 
 
+@pytest.fixture(autouse=True)
+def _commit_at_once(mocker: MockerFixture) -> None:
+    """A test runs in one transaction that never commits: run what waits for the commit at once."""
+    mocker.patch(
+        "firefighter.api.views.incidents.transaction.on_commit",
+        side_effect=lambda func: func(),
+    )
+
+
 @pytest.fixture
 def follow_up(mocker: MockerFixture) -> MagicMock:
-    """What runs after the answer: the Slack channel and the Jira ticket."""
-    return mocker.patch("firefighter.api.views.incidents.open_channel_and_ticket")
+    """The task queued after the answer: the Slack channel and the Jira ticket."""
+    return mocker.patch(
+        "firefighter.api.views.incidents.open_incident_channel_and_ticket"
+    )
+
+
+@pytest.fixture
+def complete(mocker: MockerFixture) -> None:
+    """Incidents that already have their channel and their ticket."""
+    mocker.patch(
+        "firefighter.api.views.incidents.needs_channel_or_ticket", return_value=False
+    )
+
+
+@pytest.fixture
+def follow_up_inline(mocker: MockerFixture) -> None:
+    """Run the task where it is queued, as a worker would."""
+    mocker.patch.object(
+        open_incident_channel_and_ticket,
+        "delay",
+        side_effect=lambda incident_id: open_incident_channel_and_ticket.apply(
+            args=(incident_id,)
+        ),
+    )
 
 
 @pytest.fixture
@@ -128,8 +161,7 @@ class TestDeclareThroughTheRoute:
         assert set(levels) == {LevelChoices.NONE.value}
 
         # The channel and the ticket follow the answer, once
-        follow_up.assert_called_once()
-        assert follow_up.call_args.args[0].id == incident.id
+        follow_up.delay.assert_called_once_with(incident.id)
 
     @pytest.mark.usefixtures("follow_up")
     @staticmethod
@@ -215,7 +247,7 @@ class TestDeclareThroughTheRoute:
         response = client.post(URL, _body(category), format="json")
 
         assert response.status_code == 403
-        follow_up.assert_not_called()
+        follow_up.delay.assert_not_called()
 
 
 @pytest.mark.django_db
@@ -250,7 +282,7 @@ class TestRejectByDefault:
         assert response.status_code == 400, response.content
         assert field in str(response.json())
         assert Incident.objects.count() == before
-        follow_up.assert_not_called()
+        follow_up.delay.assert_not_called()
 
     @pytest.mark.usefixtures("follow_up", "default_category")
     @staticmethod
@@ -393,7 +425,7 @@ class TestReplaceOnRequest:
         assert response.status_code == 400, response.content
         assert "no default incident category" in str(response.json())
         assert Incident.objects.count() == before
-        follow_up.assert_not_called()
+        follow_up.delay.assert_not_called()
 
     @pytest.mark.usefixtures("follow_up")
     @staticmethod
@@ -447,6 +479,7 @@ class TestReplaceOnRequest:
 @pytest.mark.django_db
 class TestOneOpenIncidentPerDedupKey:
     @staticmethod
+    @pytest.mark.usefixtures("complete")
     def test_a_second_call_returns_the_open_incident(
         api: APIClient, category: IncidentCategory, follow_up: MagicMock
     ) -> None:
@@ -459,12 +492,46 @@ class TestOneOpenIncidentPerDedupKey:
         assert second.status_code == 200, second.content
         assert second.json()["id"] == first.json()["id"]
         assert Incident.objects.filter(dedup_key="datadog-monitor-1").count() == 1
-        # Nothing is created twice: no impacts, no channel, no ticket
+        # Nothing is created twice: no impacts, and the channel and the ticket are complete
         incident = Incident.objects.get(id=first.json()["id"])
         assert incident.impacts.count() == ImpactType.objects.count()
-        follow_up.assert_called_once()
+        follow_up.delay.assert_called_once()
 
     @staticmethod
+    def test_a_second_call_completes_an_incident_left_incomplete(
+        api: APIClient, category: IncidentCategory, follow_up: MagicMock
+    ) -> None:
+        """The first follow-up did not finish: the retry of the caller is what repairs it."""
+        body = _body(category, dedup_key="datadog-monitor-1")
+
+        first = api.post(URL, body, format="json")
+        second = api.post(URL, body, format="json")
+
+        assert second.status_code == 200, second.content
+        assert Incident.objects.filter(dedup_key="datadog-monitor-1").count() == 1
+        assert follow_up.delay.call_count == 2
+        follow_up.delay.assert_called_with(first.json()["id"])
+
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    @pytest.mark.parametrize("sent_key", [" datadog-monitor-9 ", 9009])
+    def test_the_key_is_looked_up_as_it_is_stored(
+        api: APIClient, sent_key: Any
+    ) -> None:
+        """Stored as text, without the spaces around it: looked up the same way."""
+        stored_key = str(sent_key).strip()
+        existing = IncidentFactory.create(
+            dedup_key=stored_key, _status=IncidentStatus.OPEN
+        )
+
+        # Nothing else in the body is valid: only the early lookup can answer 200
+        response = api.post(URL, {"dedup_key": sent_key}, format="json")
+
+        assert response.status_code == 200, response.content
+        assert response.json()["id"] == existing.id
+
+    @staticmethod
+    @pytest.mark.usefixtures("complete")
     def test_the_open_incident_is_returned_before_anything_is_validated(
         api: APIClient, follow_up: MagicMock
     ) -> None:
@@ -478,7 +545,7 @@ class TestOneOpenIncidentPerDedupKey:
 
         assert response.status_code == 200, response.content
         assert response.json()["id"] == existing.id
-        follow_up.assert_not_called()
+        follow_up.delay.assert_not_called()
 
     @pytest.mark.usefixtures("follow_up")
     @staticmethod
@@ -616,6 +683,7 @@ class TestNoAlertIsLostForItsData:
         assert api.post(URL, body, format="json").status_code == 400
 
     @staticmethod
+    @pytest.mark.usefixtures("complete")
     def test_a_long_dedup_key_is_truncated_and_still_deduplicates(
         api: APIClient, category: IncidentCategory, follow_up: MagicMock
     ) -> None:
@@ -632,7 +700,7 @@ class TestNoAlertIsLostForItsData:
         # The same alert finds its incident again
         assert second.status_code == 200, second.content
         assert second.json()["id"] == incident.id
-        follow_up.assert_called_once()
+        follow_up.delay.assert_called_once()
 
     @staticmethod
     @pytest.mark.usefixtures("follow_up")
@@ -693,7 +761,7 @@ class TestNoAlertIsLostForItsData:
         assert response.status_code == 201, response.content
         assert "Could not save the impacts" in caplog.text
         # The channel and the ticket still follow
-        follow_up.assert_called_once()
+        follow_up.delay.assert_called_once()
 
 
 @pytest.mark.django_db
@@ -704,6 +772,7 @@ class TestTheWholeDeclarationForALowPriority:
     """
 
     @staticmethod
+    @pytest.mark.usefixtures("follow_up_inline")
     def test_p4_gets_a_ticket_from_the_default_reporter_and_no_channel(
         mocker: MockerFixture, settings: SettingsWrapper, category: IncidentCategory
     ) -> None:
@@ -761,3 +830,201 @@ class TestTheWholeDeclarationForALowPriority:
         assert sent_to_jira["environments"] == [incident.environment.value]
         # The direct message of a P4 goes to the default reporter, not to a person concerned
         direct_message.assert_called_once()
+
+
+@pytest.mark.django_db
+class TestWhatReplaceModeRepairs:
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    @pytest.mark.parametrize("blank_key", ["", "   "])
+    def test_a_blank_dedup_key_is_dropped(
+        api: APIClient, category: IncidentCategory, blank_key: str
+    ) -> None:
+        """A key that renders empty must not lose the alert: the incident has no key."""
+        response = api.post(
+            URL,
+            _body(category, dedup_key=blank_key, on_invalid="replace"),
+            format="json",
+        )
+
+        assert response.status_code == 201, response.content
+        assert "dedup_key" in response.json()["replaced"]
+        assert Incident.objects.get(id=response.json()["id"]).dedup_key is None
+
+    @staticmethod
+    def test_a_blank_dedup_key_is_rejected_by_default(
+        api: APIClient, category: IncidentCategory, follow_up: MagicMock
+    ) -> None:
+        response = api.post(URL, _body(category, dedup_key="  "), format="json")
+
+        assert response.status_code == 400, response.content
+        follow_up.delay.assert_not_called()
+
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    def test_an_unknown_id_does_not_hide_a_known_value(
+        api: APIClient, category: IncidentCategory
+    ) -> None:
+        environment = Environment.objects.exclude(default=True).first()
+        assert environment is not None
+        body = _body(
+            category,
+            priority="P1",
+            priority_id=UNKNOWN_ID,
+            environment=environment.value,
+            environment_id=UNKNOWN_ID,
+            on_invalid="replace",
+        )
+
+        response = api.post(URL, body, format="json")
+
+        assert response.status_code == 201, response.content
+        incident = Incident.objects.get(id=response.json()["id"])
+        assert incident.priority.value == 1
+        assert incident.environment == environment
+        assert response.json()["replaced"] == []
+
+
+class TestEnvironmentAliasesSetting:
+    @staticmethod
+    def test_pairs_are_read() -> None:
+        assert _parse_environment_aliases(" prod:PRD, production : PRD ") == {
+            "prod": "PRD",
+            "production": "PRD",
+        }
+        assert _parse_environment_aliases("") == {}
+
+    @staticmethod
+    @pytest.mark.parametrize("bad_pair", ["prod", "a:b:c", ":PRD", "prod:"])
+    def test_a_pair_that_cannot_be_read_is_left_out_with_a_warning(
+        bad_pair: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("WARNING"):
+            aliases = _parse_environment_aliases(f"stg:STG,{bad_pair}")
+
+        assert aliases == {"stg": "STG"}
+        assert "is not an 'alias:value' pair" in caplog.text
+
+    @staticmethod
+    def test_an_unbalanced_quote_does_not_stop_the_application(
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level("WARNING"):
+            aliases = _parse_environment_aliases('prod:"PRD')
+
+        assert aliases == {}
+        assert "cannot be read" in caplog.text
+
+    @staticmethod
+    @pytest.mark.django_db
+    @pytest.mark.usefixtures("follow_up")
+    def test_an_alias_of_nothing_is_reported(
+        api: APIClient,
+        category: IncidentCategory,
+        settings: SettingsWrapper,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        settings.FF_API_ENVIRONMENT_ALIASES = {"prod": "NOWHERE"}
+
+        with caplog.at_level("WARNING", logger="firefighter.api.incident_declaration"):
+            response = api.post(
+                URL,
+                _body(category, environment="prod", on_invalid="replace"),
+                format="json",
+            )
+
+        assert response.status_code == 201, response.content
+        assert "environment" in response.json()["replaced"]
+        assert "which is not the value of an environment" in caplog.text
+
+
+@pytest.mark.django_db
+class TestTheFollowUpTask:
+    @pytest.fixture
+    def steps(self, mocker: MockerFixture) -> MagicMock:
+        return mocker.patch("firefighter.api.tasks.open_channel_and_ticket")
+
+    @pytest.fixture
+    def missing(self, mocker: MockerFixture) -> MagicMock:
+        return mocker.patch(
+            "firefighter.api.tasks.needs_channel_or_ticket", return_value=False
+        )
+
+    @staticmethod
+    def test_runs_the_steps(steps: MagicMock, missing: MagicMock) -> None:
+        incident = IncidentFactory.create()
+
+        open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        steps.assert_called_once()
+        assert steps.call_args.args[0].id == incident.id
+        missing.assert_called_once()
+
+    @staticmethod
+    @pytest.mark.usefixtures("missing")
+    def test_a_second_run_at_the_same_time_does_nothing(
+        steps: MagicMock, mocker: MockerFixture
+    ) -> None:
+        incident = IncidentFactory.create()
+        # Another run holds the lock
+        mocker.patch("firefighter.api.tasks.cache.add", return_value=False)
+
+        open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        steps.assert_not_called()
+
+    @staticmethod
+    def test_runs_again_while_a_step_is_missing_then_gives_up(
+        steps: MagicMock, missing: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        incident = IncidentFactory.create()
+        missing.return_value = True
+
+        with caplog.at_level("ERROR", logger="firefighter.api.tasks"):
+            open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        # The first run and its three retries
+        assert steps.call_count == 4
+        assert "still without its Slack channel or its Jira ticket" in caplog.text
+
+    @staticmethod
+    def test_a_task_that_cannot_be_queued_does_not_fail_the_declaration(
+        api: APIClient,
+        category: IncidentCategory,
+        follow_up: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        follow_up.delay.side_effect = RuntimeError("the broker is down")
+
+        with caplog.at_level("ERROR", logger="firefighter.api.views.incidents"):
+            response = api.post(URL, _body(category), format="json")
+
+        assert response.status_code == 201, response.content
+        assert "Could not queue" in caplog.text
+
+
+@pytest.mark.django_db
+class TestStepsAlreadyDoneAreSkipped:
+    @staticmethod
+    def test_no_second_channel_and_no_second_ticket(
+        mocker: MockerFixture, settings: SettingsWrapper
+    ) -> None:
+        settings.ENABLE_RAID = True
+        channel_signal = mocker.patch(
+            "firefighter.api.incident_declaration.create_incident_conversation"
+        )
+        jira_step = mocker.patch(
+            "firefighter.raid.incident_ticket.create_jira_ticket_for_incident"
+        )
+        mocker.patch(
+            "firefighter.api.incident_declaration._needs_channel", return_value=False
+        )
+        mocker.patch(
+            "firefighter.api.incident_declaration._needs_ticket", return_value=False
+        )
+        incident = IncidentFactory.create(priority=Priority.objects.get(value=1))
+
+        open_channel_and_ticket(incident)
+
+        channel_signal.send.assert_not_called()
+        jira_step.assert_not_called()
