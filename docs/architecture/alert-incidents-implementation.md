@@ -153,7 +153,7 @@ Then post a message in the incident channel, addressed to the responders invited
 
 While the role is unassigned:
 
-- **Reminders.** The request is repeated in the channel every 15 minutes, for two hours. It stops as soon as someone takes the role, when the incident is mitigated or closed, or when it is lowered to P4 or P5.
+- **Reminders.** For a P1 or a P2, the request is repeated in the channel every 15 minutes, for two hours. For a P3, which is never escalated, it is repeated every 30 minutes with no end (`FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES`): nothing else would ask for its Commander. It stops as soon as someone takes the role, when the incident is mitigated or closed, or when it is lowered to P4 or P5.
 - **Escalation.** If nobody has taken the role, a P1 or a P2 is escalated, once: after 30 minutes for a P1, after two hours for a P2. A P3 is never escalated: it can wait, and nobody is paged for it. The line is a setting, `FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY`, 2 by default. A message in the channel says so and mentions the responders again, and the on-call of a PagerDuty service is notified, through the PagerDuty integration. That service is a setting, `FF_COMMANDER_CALL_ONCALL_SERVICE`, empty by default: without it, or without the PagerDuty integration, the escalation is the message alone. The delays are settings too (`FF_COMMANDER_CALL_*`).
 - **After the escalation**, the reminders go on until their two hours are over: a P1 escalated after 30 minutes is still reminded, since nobody has taken the role yet.
 - **How it runs.** A periodic task, `slack.call_for_commander`, checks every five minutes, at any hour. A reminder does not mention the responders again: only the first call and the escalation do.

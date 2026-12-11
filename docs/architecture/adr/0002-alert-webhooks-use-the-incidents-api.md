@@ -51,7 +51,7 @@ There is a single webhook. The priority, the category and the environment of the
 
 ### 6. Responders take ownership
 
-The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. A creator flagged as a bot, as a service user is, is not given the Commander role: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then, for a P1 or a P2, escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call. A P3 is reminded and never escalated: nobody is paged for an incident that can wait.
+The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. A creator flagged as a bot, as a service user is, is not given the Commander role: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then, for a P1 or a P2, escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call. A P3 is never escalated, since nobody is paged for an incident that can wait: it is reminded instead, at a slower pace, for as long as it has no Commander.
 
 ### Not decided here
 
@@ -90,7 +90,7 @@ The creator of the incident is always the user of the token, a service user, and
 - The route changes behaviour: a Jira ticket for every incident, no channel for P4–P5, replaced values when the caller asks for them, and a creator that the caller no longer chooses.
 - A replaced value can put an incident in the wrong category, environment or priority: the wrong team is invited, or the incident is opened at a priority its monitor did not ask for.
 - The impacts of an incident raised by an alert are never assessed: reports on impacts count these incidents as having none.
-- No person commands the incident until a responder takes the role. The reminders and the escalation bound how long that lasts; they do not remove it, and without an on-call service configured nobody is paged. A P3 has the reminders only: once they are over, after two hours, nothing more asks for a Commander.
+- No person commands the incident until a responder takes the role. The reminders and the escalation bound how long that lasts; they do not remove it, and without an on-call service configured nobody is paged. A P3 has the reminders only: they go on day and night until someone takes the role, in a channel that nobody may be reading.
 - A multi-alert monitor firing for a second group leaves no trace in its open incident. When several groups fire together, the one whose call arrives first gives the incident its title.
 - Datadog does not know that an incident was created: a webhook is one-way.
 - The Slack modal and the API share steps but not yet one code path, and the web form still differs.
