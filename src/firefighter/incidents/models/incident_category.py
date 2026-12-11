@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import django_filters
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import (
     Count,
@@ -161,6 +162,10 @@ class IncidentCategory(models.Model):
         default=True,
         help_text="Can you create a new incident with this incident category? Disable to retire a category without losing the incidents already filed against it.",
     )
+    default = models.BooleanField(
+        default=False,
+        help_text="Is this the default incident category? It is given to an incident declared by a machine through the API with a missing or unknown category, when the caller asks for bad data to be replaced. At most one category can be the default: choose a general one, whose responders can take an incident nobody owns yet. Not preselected in the declaration forms.",
+    )
     channel_guidance = models.TextField(
         blank=True,
         max_length=CHANNEL_GUIDANCE_MAX_LENGTH,
@@ -181,12 +186,36 @@ class IncidentCategory(models.Model):
     class Meta(TypedModelMeta):
         ordering = ["order"]
         verbose_name_plural = "incident categories"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["default"],
+                name="unique_incident_category_default",
+                condition=models.Q(default=True),
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{'🔒 ' if self.private else ''}{self.name}"
 
     def get_absolute_url(self) -> str:
         return reverse("incidents:incident-category-detail", kwargs={"incident_category_id": self.id})
+
+    def clean(self) -> None:
+        super().clean()
+        if self.default and not self.enabled_create:
+            raise ValidationError({
+                "default": "The default incident category must be open to new incidents: it receives the incidents whose category cannot be used."
+            })
+
+    @classmethod
+    def get_default(cls) -> IncidentCategory | None:
+        """The category flagged as default and open to new incidents, or None when there is none.
+
+        Unlike the default priority and the default environment, a default category is
+        optional: a deployment may not have one. A default category closed to new incidents,
+        which the admin refuses, counts as none.
+        """
+        return cls.objects.filter(default=True, enabled_create=True).first()
 
 
 class IncidentCategoryFilterSet(django_filters.FilterSet):
