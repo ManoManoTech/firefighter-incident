@@ -1,15 +1,19 @@
 """Celery task repeating, then escalating, the call for a Commander.
 
-An incident declared by a machine through the API has no Commander: its creator is a service
+An incident declared by a machine through the API has no Commander: its creator is a bot
 user, which holds no role (see ADR-0002). When its channel opens, FireFighter asks the invited
 responders to take the role (`call_for_a_commander`). This task takes it from there, for as long
 as nobody has:
 
+- it makes the call itself when the one of the channel opening could not be posted;
 - it repeats the call every `FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES`, for
   `FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES`;
 - it escalates once, after `FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES` (or the P1 delay): a
   message in the channel and, when a PagerDuty service is configured, a notification of the
   on-call.
+
+Everything is counted from the latest call: an incident lowered to P4 or P5, then raised again,
+is called for again and starts over.
 
 It stops as soon as someone takes the role, when the incident is mitigated or closed, or when
 it is lowered to P4 or P5, which need no Commander. Unlike
@@ -25,6 +29,8 @@ from typing import TYPE_CHECKING
 
 from celery import shared_task
 from django.conf import settings
+from django.core.cache import cache
+from django.db.models import Q
 from django.utils import timezone
 
 from firefighter.incidents.enums import IncidentStatus
@@ -42,8 +48,14 @@ if settings.ENABLE_SLACK:
         SlackMessageIncidentCommanderCallReminder,
     )
     from firefighter.slack.models import Message
+    from firefighter.slack.models.conversation import ConversationStatus
 
 logger = logging.getLogger(__name__)
+
+INCIDENT_LOCK_TIMEOUT = 5 * 60
+"""Seconds during which a second run leaves an incident to the run that is handling it."""
+ESCALATION_MARK_TIMEOUT = 24 * 60 * 60
+"""Seconds during which an escalation that was attempted is not attempted again."""
 
 HIGHEST_PRIORITY_VALUE = 1
 LOWEST_PRIORITY_WITH_A_COMMANDER = 3
@@ -85,8 +97,8 @@ def _notify_oncall(incident: Incident, waiting_for: timedelta) -> bool:
             oncall_service=service,
             title=f"Incident #{incident.id} has no Commander: {incident.title}",
             details=(
-                "This incident was declared automatically and nobody has taken the "
-                f"Commander role for {int(waiting_for.total_seconds() // 60)} minutes."
+                "This incident has no Commander: nobody has taken the role for "
+                f"{int(waiting_for.total_seconds() // 60)} minutes."
             ),
             # One PagerDuty incident per FireFighter incident, whatever happens here
             incident_key=f"firefighter-no-commander-{incident.id}",
@@ -101,28 +113,74 @@ def _notify_oncall(incident: Incident, waiting_for: timedelta) -> bool:
     return True
 
 
+def _lookback() -> timedelta:
+    """Past this, the reminders are over and the escalation is done."""
+    return timedelta(
+        minutes=max(
+            settings.FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES,
+            settings.FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES,
+            settings.FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES,
+        )
+        + 60
+    )
+
+
+def _escalate(incident: Incident, called_at: datetime, waiting_for: timedelta) -> None:
+    """Notify the on-call and say so in the channel, once for this call.
+
+    The attempt is recorded before anything is sent: if the message cannot be posted after
+    the on-call was notified, the next runs must not notify the on-call again.
+    """
+    mark = f"commander_call_escalated:{incident.id}:{called_at.timestamp()}"
+    if not cache.add(mark, value=True, timeout=ESCALATION_MARK_TIMEOUT):
+        return
+    oncall_notified = _notify_oncall(incident, waiting_for)
+    incident.conversation.send_message_and_save(
+        SlackMessageIncidentCommanderCallEscalation(
+            incident, waiting_for, oncall_notified=oncall_notified
+        )
+    )
+    logger.info(
+        f"Escalated incident #{incident.id}, without a Commander for {waiting_for} (on-call notified: {oncall_notified})"
+    )
+
+
 def _call_again(incident: Incident, now: datetime) -> None:
     """Send what is due for one incident that still has no Commander."""
     calls = _messages(incident, SlackMessageIncidentCommanderCall.id)
     if not calls:
-        # The call was never made: not an incident this task follows
+        # The call of the channel opening could not be posted or saved: make it now, unless
+        # the channel is too old for this incident to be one this task follows
+        if now - incident.conversation.created_at <= _lookback():
+            incident.conversation.send_message_and_save(
+                SlackMessageIncidentCommanderCall(incident)
+            )
+            logger.info(
+                f"Called for a Commander on incident #{incident.id}: the call of the channel opening was missing"
+            )
         return
-    waiting_for = now - calls[0].ts
+    # The latest call: an incident raised again to P1-P3 starts over from its new call
+    called_at = calls[-1].ts
+    waiting_for = now - called_at
+    if waiting_for > _lookback():
+        return
+    since_the_call = [
+        message
+        for message in _messages(
+            incident,
+            SlackMessageIncidentCommanderCallReminder.id,
+            SlackMessageIncidentCommanderCallEscalation.id,
+        )
+        if message.ts >= called_at
+    ]
 
     escalation_delay = _escalation_delay(incident)
-    escalated = bool(
-        _messages(incident, SlackMessageIncidentCommanderCallEscalation.id)
+    escalated = any(
+        message.ff_type == SlackMessageIncidentCommanderCallEscalation.id
+        for message in since_the_call
     )
     if escalation_delay and waiting_for >= escalation_delay and not escalated:
-        oncall_notified = _notify_oncall(incident, waiting_for)
-        incident.conversation.send_message_and_save(
-            SlackMessageIncidentCommanderCallEscalation(
-                incident, waiting_for, oncall_notified=oncall_notified
-            )
-        )
-        logger.info(
-            f"Escalated incident #{incident.id}, without a Commander for {waiting_for} (on-call notified: {oncall_notified})"
-        )
+        _escalate(incident, called_at, waiting_for)
         return
 
     reminder_interval = timedelta(
@@ -133,13 +191,8 @@ def _call_again(incident: Incident, now: datetime) -> None:
     )
     if not reminder_interval or waiting_for >= reminder_duration:
         return
-    last_message = _messages(
-        incident,
-        SlackMessageIncidentCommanderCall.id,
-        SlackMessageIncidentCommanderCallReminder.id,
-        SlackMessageIncidentCommanderCallEscalation.id,
-    )[-1]
-    if now - last_message.ts >= reminder_interval:
+    last_message_at = max([called_at, *(message.ts for message in since_the_call)])
+    if now - last_message_at >= reminder_interval:
         incident.conversation.send_message_and_save(
             SlackMessageIncidentCommanderCallReminder(incident, waiting_for)
         )
@@ -154,33 +207,31 @@ def call_for_commander() -> None:
     if not settings.ENABLE_SLACK:
         return
     now = timezone.now()
-    # Past this, the reminders are over and the escalation is done
-    lookback = timedelta(
-        minutes=max(
-            settings.FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES,
-            settings.FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES,
-            settings.FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES,
-        )
-        + 60
-    )
+    since = now - _lookback()
     # Counted from the call, not from the declaration: the channel of an incident, and the
     # call with it, can come long after, when a P4 or a P5 is escalated to P1-P3.
     recently_called = Message.objects.filter(
-        ff_type=SlackMessageIncidentCommanderCall.id, ts__gte=now - lookback
+        ff_type=SlackMessageIncidentCommanderCall.id, ts__gte=since
     ).values("incident_id")
     incidents = (
         Incident.objects.filter(
+            Q(id__in=recently_called) | Q(conversation__created_at__gte=since),
             _status__lt=IncidentStatus.MITIGATED,
             conversation__isnull=False,
-            id__in=recently_called,
             # An incident lowered to P4 or P5 while nobody had taken the role is let go
             priority__value__lte=LOWEST_PRIORITY_WITH_A_COMMANDER,
         )
+        # Nothing can be posted in an archived channel
+        .exclude(conversation___status=ConversationStatus.ARCHIVED)
         .select_related("priority", "incident_category", "conversation")
         .prefetch_related("roles_set__role_type", "roles_set__user__slack_user")
     )
     for incident in incidents:
         if incident.commander is not None:
+            continue
+        # Runs can overlap, when a worker restarts with runs waiting: one at a time per incident
+        lock = f"commander_call:{incident.id}"
+        if not cache.add(lock, value=True, timeout=INCIDENT_LOCK_TIMEOUT):
             continue
         try:
             _call_again(incident, now)
@@ -188,3 +239,5 @@ def call_for_commander() -> None:
             logger.exception(
                 f"Could not call for a Commander on incident #{incident.id}"
             )
+        finally:
+            cache.delete(lock)

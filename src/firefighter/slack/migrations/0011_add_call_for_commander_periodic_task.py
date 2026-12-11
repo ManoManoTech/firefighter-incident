@@ -21,6 +21,8 @@ def create_call_for_commander_task(apps, schema_editor):
             "task": TASK_NAME,
             "interval": schedule,
             "enabled": True,
+            # A run that waited longer than the interval is dropped: the next one does its work
+            "expire_seconds": 300,
             "description": "Repeat the call for a Commander in the channel of an open incident that has none, then escalate it (checked every 5 minutes)",
         },
     )

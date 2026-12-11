@@ -4,7 +4,6 @@ import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError
 from django.db.models import Model
@@ -207,14 +206,15 @@ class IncidentMetricSerializer(serializers.ModelSerializer[IncidentMetric]):
 def _can_hold_roles(creator: User | None) -> bool:
     """Whether the creator of an incident declared through the API can be given its roles.
 
-    A role is of no use to a user without a Slack account, such as a service user that declares
+    A role is of no use to a bot user (`User.bot`), such as a service user that declares
     incidents for a machine: nothing FireFighter addresses to the Commander would reach anyone.
     The roles are then left unassigned, and FireFighter asks the responders to take them.
+
+    The flag is what decides, and not whether the user is linked to a Slack account: a person
+    is linked on their first incident only, and a service user can have an email that Slack
+    knows.
     """
-    if creator is None or not settings.ENABLE_SLACK:
-        return True
-    slack_user = getattr(creator, "slack_user", None)
-    return slack_user is not None and bool(slack_user.slack_id)
+    return creator is None or not creator.bot
 
 
 class IncidentCreateRequestSerializer(serializers.Serializer[Any]):

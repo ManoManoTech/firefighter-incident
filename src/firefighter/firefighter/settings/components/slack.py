@@ -86,20 +86,20 @@ refreshes of the Key Events message. Corrections are batched into one deferred
 sync per window instead.
 """
 
-FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES: int = config(
-    "FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES", cast=int, default=15
+FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES: int = max(
+    0, config("FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES", cast=int, default=15)
 )
 """An incident declared by a machine through the API has no Commander: FireFighter asks its responders to take the role, in the incident channel. This is the time between two such calls."""
-FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES: int = config(
-    "FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES", cast=int, default=120
+FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES: int = max(
+    0, config("FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES", cast=int, default=120)
 )
-"""How long the call for a Commander is repeated. Set to 0 to ask only once."""
-FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES: int = config(
-    "FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES", cast=int, default=120
+"""How long the call for a Commander is repeated. Set to 0 to ask only once. A negative value of one of these delays counts as 0."""
+FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES: int = max(
+    0, config("FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES", cast=int, default=120)
 )
 """Time without a Commander after which the incident is escalated: a message in the channel and, if `FF_COMMANDER_CALL_ONCALL_SERVICE` is set, a notification of the on-call. Set to 0 to never escalate."""
-FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES: int = config(
-    "FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES", cast=int, default=30
+FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES: int = max(
+    0, config("FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES", cast=int, default=30)
 )
 """Same as `FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES`, for an incident of the highest priority (P1)."""
 FF_COMMANDER_CALL_ONCALL_SERVICE: str = config(

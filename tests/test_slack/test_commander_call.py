@@ -1,6 +1,6 @@
 """Tests for the ownership of an incident that no person declared (ADR-0002).
 
-An incident declared by a machine through the API has a service user as creator. That user
+An incident declared by a machine through the API has a bot user as creator. That user
 holds no role, so the incident has no Commander: FireFighter asks the invited responders to take
 the role when the channel opens, repeats the call, then escalates it.
 """
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
+from django.core.cache import cache
 from django.utils import timezone
 
 from firefighter.api.serializers import _can_hold_roles
@@ -32,9 +33,14 @@ from firefighter.slack.messages.slack_messages import (
     SlackMessageIncidentCommanderCallEscalation,
     SlackMessageIncidentCommanderCallReminder,
 )
+from firefighter.slack.models.conversation import ConversationStatus
 from firefighter.slack.models.incident_channel import IncidentChannel
+from firefighter.slack.signals import incident_channel_done
 from firefighter.slack.signals.handle_incident_channel_done import (
     call_for_a_commander,
+)
+from firefighter.slack.signals.incident_updated import (
+    incident_updated_call_for_a_commander_handler,
 )
 from firefighter.slack.signals.roles_reminders import incident_created_roles_dm
 from firefighter.slack.tasks.call_for_commander import call_for_commander
@@ -86,19 +92,20 @@ class TestNoCommanderAtTheDeclaration:
         assert incident.incidentupdate_set.filter(commander__isnull=False).count() == 0
 
     @staticmethod
-    def test_a_creator_without_a_slack_account_cannot_hold_roles() -> None:
-        assert _can_hold_roles(UserFactory.create()) is False
+    def test_a_bot_cannot_hold_roles() -> None:
+        assert _can_hold_roles(UserFactory.create(bot=True)) is False
 
     @staticmethod
-    def test_a_creator_with_a_slack_account_can_hold_roles() -> None:
-        assert _can_hold_roles(SlackUserFactory.create().user) is True
+    def test_a_bot_cannot_hold_roles_even_when_slack_knows_it() -> None:
+        """A service user whose email exists in Slack gets linked: it is still a bot."""
+        bot = SlackUserFactory.create().user
+        bot.bot = True
+
+        assert _can_hold_roles(bot) is False
 
     @staticmethod
-    def test_without_slack_the_creator_keeps_the_roles(
-        settings: SettingsWrapper,
-    ) -> None:
-        settings.ENABLE_SLACK = False
-
+    def test_a_person_holds_the_roles_before_being_linked_to_slack() -> None:
+        """A person is linked to Slack when the channel opens, after the roles are given."""
         assert _can_hold_roles(UserFactory.create()) is True
 
     @staticmethod
@@ -140,6 +147,69 @@ class TestCallWhenTheChannelOpens:
         send = mocker.patch.object(channel, "send_message_and_save")
 
         call_for_a_commander(incident=incident, channel=channel)
+
+        send.assert_not_called()
+
+
+class TestTheCallIsWired:
+    @staticmethod
+    def test_to_the_opening_of_the_channel() -> None:
+        receivers, _ = incident_channel_done._live_receivers(None)
+
+        assert call_for_a_commander in receivers
+        assert incident_created_roles_dm in receivers
+
+
+@pytest.mark.django_db
+class TestCallAgainWhenRaisedBackToACriticalPriority:
+    @pytest.fixture
+    def send(self, mocker: MockerFixture) -> MagicMock:
+        return mocker.patch.object(IncidentChannel, "send_message_and_save")
+
+    @staticmethod
+    def _raise_to_p2(incident: Incident, old_value: int) -> None:
+        incident.priority = Priority.objects.get(value=2)
+        incident.save()
+        incident_updated_call_for_a_commander_handler(
+            sender="update_status",
+            incident=incident,
+            incident_update=MagicMock(),
+            updated_fields=["priority_id"],
+            old_priority=Priority.objects.get(value=old_value),
+        )
+
+    def test_calls_again(self, send: MagicMock) -> None:
+        incident = _declare(UserFactory.create(), assign_roles_to_creator=False)
+        IncidentChannelFactory.create(incident=incident)
+
+        self._raise_to_p2(incident, old_value=4)
+
+        send.assert_called_once()
+        assert isinstance(send.call_args.args[0], SlackMessageIncidentCommanderCall)
+
+    def test_does_not_call_when_it_has_a_commander(self, send: MagicMock) -> None:
+        incident = _declare(UserFactory.create(), assign_roles_to_creator=True)
+        IncidentChannelFactory.create(incident=incident)
+
+        self._raise_to_p2(incident, old_value=4)
+
+        send.assert_not_called()
+
+    def test_does_not_call_for_a_change_between_critical_priorities(
+        self, send: MagicMock
+    ) -> None:
+        incident = _declare(UserFactory.create(), assign_roles_to_creator=False)
+        IncidentChannelFactory.create(incident=incident)
+
+        self._raise_to_p2(incident, old_value=3)
+
+        send.assert_not_called()
+
+    def test_does_not_call_without_a_channel(self, send: MagicMock) -> None:
+        """The channel is then about to open, and the call comes with it."""
+        incident = _declare(UserFactory.create(), assign_roles_to_creator=False)
+
+        self._raise_to_p2(incident, old_value=4)
 
         send.assert_not_called()
 
@@ -226,6 +296,8 @@ class TestCallForCommanderTask:
         settings.FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES = 120
         settings.FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES = 30
         settings.FF_COMMANDER_CALL_ONCALL_SERVICE = ""
+        # The locks and the marks of the task
+        cache.clear()
 
     @pytest.fixture
     def send(self, mocker: MockerFixture) -> MagicMock:
@@ -348,14 +420,90 @@ class TestCallForCommanderTask:
 
         send.assert_not_called()
 
-    def test_ignores_an_incident_that_was_never_called_for(
+    def test_makes_the_call_that_the_channel_opening_could_not_post(
         self, send: MagicMock
     ) -> None:
+        """Without it the incident would get no reminder and no escalation, silently."""
         self._incident(called_minutes_ago=None)
 
         call_for_commander()
 
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+
+    def test_ignores_an_old_channel_that_was_never_called_for(
+        self, send: MagicMock
+    ) -> None:
+        incident = self._incident(called_minutes_ago=None)
+        IncidentChannel.objects.filter(incident=incident).update(
+            created_at=timezone.now() - timedelta(days=2)
+        )
+
+        call_for_commander()
+
         send.assert_not_called()
+
+    def test_ignores_an_archived_channel(self, send: MagicMock) -> None:
+        incident = self._incident(called_minutes_ago=16)
+        IncidentChannel.objects.filter(incident=incident).update(
+            _status=ConversationStatus.ARCHIVED
+        )
+
+        call_for_commander()
+
+        send.assert_not_called()
+
+    def test_leaves_an_incident_to_the_run_that_is_handling_it(
+        self, send: MagicMock
+    ) -> None:
+        incident = self._incident(called_minutes_ago=16)
+        cache.add(f"commander_call:{incident.id}", value=True, timeout=60)
+
+        call_for_commander()
+
+        send.assert_not_called()
+
+    def test_starts_over_from_the_call_of_an_incident_raised_again(
+        self, send: MagicMock
+    ) -> None:
+        """Called and escalated long ago, lowered, raised again and called for 16 minutes ago."""
+        incident = self._incident(called_minutes_ago=600)
+        for ff_type, minutes_ago in (
+            (SlackMessageIncidentCommanderCallEscalation.id, 480),
+            (SlackMessageIncidentCommanderCall.id, 16),
+        ):
+            MessageFactory.create(
+                conversation=incident.conversation,
+                incident=incident,
+                ff_type=ff_type,
+                ts=timezone.now() - timedelta(minutes=minutes_ago),
+            )
+
+        call_for_commander()
+
+        # Neither escalated at once nor forgotten: reminded, as after a first call
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+    def test_an_escalation_that_cannot_be_posted_does_not_page_again(
+        self, send: MagicMock, mocker: MockerFixture, settings: SettingsWrapper
+    ) -> None:
+        settings.ENABLE_PAGERDUTY = True
+        settings.FF_COMMANDER_CALL_ONCALL_SERVICE = "PSERVICE"
+        trigger = self._fake_pagerduty(mocker).trigger_oncall.trigger_oncall
+        send.side_effect = RuntimeError("is_archived")
+        self._incident(called_minutes_ago=31, priority_value=1)
+
+        call_for_commander()
+        call_for_commander()
+        call_for_commander()
+
+        trigger.assert_called_once()
+        # One attempt to say it in the channel, then reminders only
+        escalations = [
+            sent
+            for sent in self._sent(send)
+            if sent is SlackMessageIncidentCommanderCallEscalation
+        ]
+        assert len(escalations) == 1
 
     def test_escalates_a_p1_after_its_shorter_delay(self, send: MagicMock) -> None:
         self._incident(called_minutes_ago=31, priority_value=1)

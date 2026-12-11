@@ -52,8 +52,8 @@ UNKNOWN_ID = "00000000-0000-0000-0000-000000000000"
 
 @pytest.fixture
 def service_user() -> User:
-    """A user allowed to create incidents and nothing else, as an integration would be."""
-    user = UserFactory.create()
+    """A bot user allowed to create incidents and nothing else, as an integration would be."""
+    user = UserFactory.create(bot=True)
     user.user_permissions.add(Permission.objects.get(codename="add_incident"))
     return user
 
@@ -152,8 +152,8 @@ class TestDeclareThroughTheRoute:
         assert incident.incident_category == category
         assert response.json()["replaced"] == []
 
-        # The creator is the user of the token. It has no Slack account, so it holds no
-        # role: the incident has no Commander until a responder takes the role.
+        # The creator is the user of the token. It is a bot, so it holds no role: the
+        # incident has no Commander until a responder takes the role.
         assert incident.created_by == service_user
         assert incident.commander is None
 
@@ -779,7 +779,7 @@ class TestTheWholeDeclarationForALowPriority:
         mocker: MockerFixture, settings: SettingsWrapper, category: IncidentCategory
     ) -> None:
         settings.ENABLE_RAID = True
-        service_user = UserFactory.create(email="")
+        service_user = UserFactory.create(email="", bot=True)
         service_user.user_permissions.add(
             Permission.objects.get(codename="add_incident")
         )
@@ -1031,3 +1031,24 @@ class TestStepsAlreadyDoneAreSkipped:
 
         channel_signal.send.assert_not_called()
         jira_step.assert_not_called()
+
+
+@pytest.mark.django_db
+class TestAPersonDeclaringThroughTheRoute:
+    @staticmethod
+    @pytest.mark.usefixtures("follow_up")
+    def test_a_person_is_the_commander_of_their_incident(
+        category: IncidentCategory,
+    ) -> None:
+        """Whether or not they are linked to Slack yet: only a bot is left without roles."""
+        person = UserFactory.create()
+        person.user_permissions.add(Permission.objects.get(codename="add_incident"))
+        client = APIClient()
+        client.force_authenticate(user=person)
+
+        response = client.post(URL, _body(category), format="json")
+
+        assert response.status_code == 201, response.content
+        incident = Incident.objects.get(id=response.json()["id"])
+        assert incident.commander is not None
+        assert incident.commander.user == person
