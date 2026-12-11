@@ -22,7 +22,7 @@ def _parse_environment_aliases(raw: str) -> dict[str, str]:
     values of the environments.
     """
     try:
-        pairs: list[str] = Csv()(raw)
+        pairs: list[str] = list(Csv(cast=str)(raw))
     except ValueError as exc:
         logger.warning(f"FF_API_ENVIRONMENT_ALIASES cannot be read ({exc}): no alias is used")
         return {}
