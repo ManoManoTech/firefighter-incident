@@ -12,6 +12,9 @@ as nobody has:
   message in the channel and, when a PagerDuty service is configured, a notification of the
   on-call. Only the priorities up to `FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY` are
   escalated, P1 and P2 by default: nobody is paged for a P3, which is only called for.
+- an incident that is never escalated is called for at a slower pace, every
+  `FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES`, and with no end: nothing else
+  would ever ask for its Commander.
 
 Everything is counted from the latest call: an incident lowered to P4 or P5, then raised again,
 is called for again and starts over.
@@ -63,9 +66,13 @@ LOWEST_PRIORITY_WITH_A_COMMANDER = 3
 """P1 to P3 are led by a Commander. A P4 or a P5 needs none: it has no channel either."""
 
 
+def _is_never_escalated(incident: Incident) -> bool:
+    return incident.priority.value > settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY
+
+
 def _escalation_delay(incident: Incident) -> timedelta:
     """Time without a Commander before the escalation. Zero for an incident that is never escalated."""
-    if incident.priority.value > settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY:
+    if _is_never_escalated(incident):
         return timedelta(0)
     minutes = (
         settings.FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES
@@ -166,7 +173,8 @@ def _call_again(incident: Incident, now: datetime) -> None:
     # The latest call: an incident raised again to P1-P3 starts over from its new call
     called_at = calls[-1].ts
     waiting_for = now - called_at
-    if waiting_for > _lookback():
+    never_escalated = _is_never_escalated(incident)
+    if waiting_for > _lookback() and not never_escalated:
         return
     since_the_call = [
         message
@@ -187,14 +195,22 @@ def _call_again(incident: Incident, now: datetime) -> None:
         _escalate(incident, called_at, waiting_for)
         return
 
-    reminder_interval = timedelta(
-        minutes=settings.FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES
-    )
-    reminder_duration = timedelta(
-        minutes=settings.FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES
-    )
-    if not reminder_interval or waiting_for >= reminder_duration:
-        return
+    if never_escalated:
+        # No escalation will ever end these calls: they go on until someone takes the role
+        reminder_interval = timedelta(
+            minutes=settings.FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES
+        )
+        if not reminder_interval:
+            return
+    else:
+        reminder_interval = timedelta(
+            minutes=settings.FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES
+        )
+        reminder_duration = timedelta(
+            minutes=settings.FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES
+        )
+        if not reminder_interval or waiting_for >= reminder_duration:
+            return
     last_message_at = max([called_at, *(message.ts for message in since_the_call)])
     if now - last_message_at >= reminder_interval:
         incident.conversation.send_message_and_save(
@@ -217,9 +233,18 @@ def call_for_commander() -> None:
     recently_called = Message.objects.filter(
         ff_type=SlackMessageIncidentCommanderCall.id, ts__gte=since
     ).values("incident_id")
+    # An incident that is never escalated is followed for as long as it has no Commander
+    ever_called = Message.objects.filter(
+        ff_type=SlackMessageIncidentCommanderCall.id
+    ).values("incident_id")
     incidents = (
         Incident.objects.filter(
-            Q(id__in=recently_called) | Q(conversation__created_at__gte=since),
+            Q(id__in=recently_called)
+            | Q(conversation__created_at__gte=since)
+            | Q(
+                id__in=ever_called,
+                priority__value__gt=settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY,
+            ),
             _status__lt=IncidentStatus.MITIGATED,
             conversation__isnull=False,
             # An incident lowered to P4 or P5 while nobody had taken the role is let go

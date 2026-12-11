@@ -297,6 +297,7 @@ class TestCallForCommanderTask:
         settings.FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES = 30
         settings.FF_COMMANDER_CALL_ONCALL_SERVICE = ""
         settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY = 2
+        settings.FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES = 30
         # The locks and the marks of the task
         cache.clear()
 
@@ -308,7 +309,7 @@ class TestCallForCommanderTask:
     def _incident(
         *,
         called_minutes_ago: int | None,
-        priority_value: int = 3,
+        priority_value: int = 2,
         with_commander: bool = False,
         status: IncidentStatus = IncidentStatus.OPEN,
     ) -> Incident:
@@ -588,15 +589,53 @@ class TestCallForCommanderTask:
 
         call_for_commander()
 
-        send.assert_not_called()
+        # Reminded, as it is for as long as it has no Commander, and nothing more
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
         trigger.assert_not_called()
 
-    def test_a_p3_is_still_reminded(self, send: MagicMock) -> None:
+    def test_a_p3_is_reminded_every_30_minutes(self, send: MagicMock) -> None:
         self._incident(called_minutes_ago=16, priority_value=3)
+        call_for_commander()
+        send.assert_not_called()
+
+        self._incident(called_minutes_ago=31, priority_value=3)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+    def test_a_p3_is_reminded_until_it_has_a_commander(self, send: MagicMock) -> None:
+        """Three days later it is still called for: nothing else would ask."""
+        incident = self._incident(called_minutes_ago=3 * 24 * 60, priority_value=3)
+        MessageFactory.create(
+            conversation=incident.conversation,
+            incident=incident,
+            ff_type=SlackMessageIncidentCommanderCallReminder.id,
+            ts=timezone.now() - timedelta(minutes=31),
+        )
+
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+        send.reset_mock()
+        IncidentRole.objects.create(
+            incident=incident,
+            user=SlackUserFactory.create().user,
+            role_type=IncidentRoleType.objects.get(slug="commander"),
+        )
+        call_for_commander()
+        send.assert_not_called()
+
+    def test_a_p2_is_not_reminded_after_its_two_hours(self, send: MagicMock) -> None:
+        incident = self._incident(called_minutes_ago=200, priority_value=2)
+        MessageFactory.create(
+            conversation=incident.conversation,
+            incident=incident,
+            ff_type=SlackMessageIncidentCommanderCallEscalation.id,
+            ts=timezone.now() - timedelta(minutes=80),
+        )
 
         call_for_commander()
 
-        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+        send.assert_not_called()
 
     def test_a_p2_is_escalated(self, send: MagicMock) -> None:
         self._incident(called_minutes_ago=125, priority_value=2)
