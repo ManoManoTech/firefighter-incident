@@ -1,25 +1,40 @@
 from __future__ import annotations
 
+import logging
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Never
 
+from django.db import transaction
 from django.db.models import Prefetch, QuerySet
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
 from rest_framework import mixins, status, viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
-from firefighter.api.serializers import IncidentSerializer
+from firefighter.api.incident_declaration import (
+    dedup_key_of,
+    find_open_incident,
+    needs_channel_or_ticket,
+    prepare_incident_payload,
+    save_not_applicable_impacts,
+)
+from firefighter.api.serializers import (
+    IncidentCreateRequestSerializer,
+    IncidentSerializer,
+)
+from firefighter.api.tasks import open_incident_channel_and_ticket
 from firefighter.api.views._base import AdvancedGenericViewSet
 from firefighter.incidents.models.incident import Incident, IncidentFilterSet
 from firefighter.incidents.models.incident_cost import IncidentCost
 from firefighter.incidents.models.incident_membership import IncidentRole
 from firefighter.incidents.models.metric_type import IncidentMetric
-from firefighter.incidents.signals import create_incident_conversation
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
     from rest_framework.serializers import BaseSerializer
 
+logger = logging.getLogger(__name__)
 
 EXTENDED_EXPORT_FIELDS: tuple[str, ...] = (
     # --- Stable block: order frozen as of firefighter-incident 0.0.65 (the last
@@ -125,16 +140,24 @@ return different columns. An explicit list avoids that as well.
 """
 
 
-class ProcessAfterResponse(Response):
-    """Custom DRF Response, to trigger the Slack workflow after creating the incident and returning HTTP 201."""
+def _queue_channel_and_ticket(incident: Incident) -> None:
+    """Queue the Slack channel (P1 to P3) and the Jira ticket of an incident, once it is committed.
 
-    def close(self) -> None:
-        super().close()
-        incident = Incident.objects.get(id=self.data["id"])
-        create_incident_conversation.send(
-            "api",
-            incident=incident,
-        )
+    They are created by a Celery task, so that the caller has its answer whatever Slack and
+    Jira do, and no web worker waits for them.
+    """
+
+    def queue() -> None:
+        try:
+            open_incident_channel_and_ticket.delay(incident.id)
+        except Exception:
+            # The incident exists: answering 500 would not create its channel either. The
+            # next call with the same dedup_key queues it again.
+            logger.exception(
+                f"Could not queue the Slack channel and the Jira ticket of incident #{incident.id} declared through the API"
+            )
+
+    transaction.on_commit(queue)
 
 
 @extend_schema(
@@ -261,14 +284,13 @@ class IncidentViewSet(
         OpenApiExample(
             "Create an incident",
             summary="Create an incident",
-            description="Create an incident, on INT, P4, with `Other` incident category and John Doe as creator. All fields are required. The email must be a valid email of a ManoMano employee, that has a Slack account or has already used FireFighter before.",
+            description="Create an incident, on INT, P4, with the `Other` incident category. The creator is the user of the Bearer token.",
             value={
                 "title": "Title of the incident, limited to 128 characters.",
-                "description": "Longer description of the incident. No characters limit.",
-                "environment_id": "1b960430-995b-47e1-beab-23dbe3dbccbf",
+                "description": "Longer description of the incident.",
+                "environment": "INT",
+                "priority": "P4",
                 "incident_category_id": "390a993a-d273-4db8-b7d6-190ab294961a",
-                "priority_id": "b814c9d2-48a8-4ac4-9c71-ff844e1b77f1",
-                "created_by_email": "john.doe@mycompany.com",
             },
             request_only=True,  # signal that example only applies to requests
             response_only=False,  # signal that example only applies to responses
@@ -358,23 +380,77 @@ class CreateIncidentViewSet(
     filterset_class = IncidentFilterSet
     renderer_classes = [JSONRenderer]
 
+    @extend_schema(request=IncidentCreateRequestSerializer)
     def create(self, request: Request, *args: Never, **kwargs: Never) -> Response:
-        """Allow to create an incident.
-        Requires a valid Bearer token, that you can create in the back-office if you have the right permissions.
+        """Declare an incident, as a Slack declaration does: the incident, its impacts (N/A), a Jira ticket and, for P1 to P3, a Slack channel. The channel and the ticket are created after the answer.
+
+        Requires a valid Bearer token, that you can create in the back-office if you have the right permissions. The creator of the incident is the user of the token.
+
+        Send `priority` (`P2` or `2`) or `priority_id`, and `environment` (its value, e.g. `PRD`) or `environment_id`.
+
+        With a `dedup_key`, re-posting while an incident with that key is open returns that incident (HTTP 200) and creates nothing.
+
+        By default, a value that cannot be used is rejected (HTTP 400). With `"on_invalid": "replace"`, meant for callers that cannot read an error such as an alerting webhook, a priority, an environment or a category that is missing or unknown is replaced by the default one, a title or a description that is too long is truncated, and `replaced` lists what was changed.
         """
-        serializer: BaseSerializer[Incident] = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        # Idempotent hit, checked before anything else: an open incident already exists
+        # for this dedup_key. Nothing is validated, replaced or created.
+        # A body that is not a JSON object is left to the serializer, which rejects it
+        data: Mapping[str, object] = (
+            request.data if isinstance(request.data, Mapping) else {}
+        )
+        existing = find_open_incident(dedup_key_of(data))
+        if existing is not None:
+            return self._existing_incident_response(existing)
+
+        try:
+            payload, replaced = prepare_incident_payload(data)
+            serializer: BaseSerializer[Incident] = self.get_serializer(
+                data=payload if isinstance(request.data, Mapping) else request.data
+            )
+            serializer.is_valid(raise_exception=True)
+        except ValidationError as exc:
+            # A webhook does not read this answer: the log is where a rejected alert shows
+            logger.warning(
+                "Rejected incident declaration through the API (dedup_key=%s): %s",
+                data.get("dedup_key"),
+                exc.detail,
+            )
+            raise
         self.perform_create(serializer)
+        incident = serializer.instance
+        if incident is None:  # pragma: no cover - perform_create always sets it
+            raise RuntimeError("The incident was not created")
+        # Same idempotent hit, lost to a concurrent request between the check and the
+        # insert: answer 200 with a plain Response, so that nothing is created twice.
+        if getattr(incident, "_idempotent_hit", False):
+            return self._existing_incident_response(incident)
+
+        try:
+            save_not_applicable_impacts(incident)
+        except Exception:
+            # The incident exists: failing here would answer 500, and the retry of the
+            # caller would find the incident and stop there, leaving it without its
+            # channel and its ticket for good.
+            logger.exception(
+                f"Could not save the impacts of incident #{incident.id} declared through the API"
+            )
+        _queue_channel_and_ticket(incident)
         headers = self.get_success_headers(serializer.data)
-        # Idempotent hit: an open incident already existed for this dedup_key.
-        # Return 200 with a plain Response so we do NOT re-trigger Slack channel
-        # creation (ProcessAfterResponse.close() fires create_incident_conversation)
-        # for an incident that already has its conversation.
-        if getattr(serializer.instance, "_idempotent_hit", False):
-            return Response(serializer.data, status=status.HTTP_200_OK, headers=headers)
-        return ProcessAfterResponse(
-            serializer.data, status=status.HTTP_201_CREATED, headers=headers
+        return Response(
+            {**serializer.data, "replaced": replaced},
+            status=status.HTTP_201_CREATED,
+            headers=headers,
         )
 
+    def _existing_incident_response(self, incident: Incident) -> Response:
+        """HTTP 200: nothing is created. An incident left without its channel or its ticket is completed."""
+        if needs_channel_or_ticket(incident):
+            # The first follow-up did not finish (a worker stopped, Slack or Jira were down):
+            # a retry or a re-notification of the caller is what repairs it
+            _queue_channel_and_ticket(incident)
+        data = self.get_serializer(incident).data
+        return Response({**data, "replaced": []}, status=status.HTTP_200_OK)
+
     def perform_create(self, serializer: BaseSerializer[Incident]) -> None:
-        serializer.save()
+        # The creator is the authenticated user: a caller does not choose it
+        serializer.save(created_by=self.request.user)

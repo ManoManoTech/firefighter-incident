@@ -54,7 +54,7 @@ def create_jira_ticket_for_incident(
         SlackMessageIncidentDeclaredAnnouncement,
     )
 
-    logger.info(f"UNIFIED FORM - Creating Jira ticket for incident {incident.id}")
+    logger.info(f"Creating Jira ticket for incident {incident.id}")
 
     # Get Jira user
     jira_user: JiraUser = get_jira_user_from_user(creator)
@@ -98,7 +98,7 @@ def create_jira_ticket_for_incident(
 
     # Create Jira issue via API (UNIFIED)
     issue_data = jira_client.create_issue(**jira_fields)
-    logger.info(f"UNIFIED FORM - Jira issue created: {issue_data.get('key')}")
+    logger.info(f"Jira issue created: {issue_data.get('key')}")
 
     # Create JiraTicket in DB, linked to Incident (UNIFIED)
     jira_ticket = JiraTicket.objects.create(**issue_data, incident=incident)
@@ -124,7 +124,7 @@ def create_jira_ticket_for_incident(
     if incident.priority.value <= 3:
         # P1-P3: Add Jira link to Slack channel (if exists)
         if hasattr(incident, "conversation"):
-            logger.info(f"UNIFIED FORM - Adding Jira link to Slack channel for incident {incident.id}")
+            logger.info(f"Adding Jira link to Slack channel for incident {incident.id}")
             jira_client.jira.add_simple_link(
                 issue=str(jira_ticket.id),
                 object={
@@ -146,7 +146,7 @@ def create_jira_ticket_for_incident(
             )
     else:
         # P4-P5: Send DM and raid_alert notifications
-        logger.info(f"UNIFIED FORM - Sending Slack alerts for P4-P5 incident {incident.id}")
+        logger.info(f"Sending Slack alerts for P4-P5 incident {incident.id}")
         alert_slack_new_jira_ticket(jira_ticket)
 
-    logger.info(f"UNIFIED FORM - Jira ticket creation complete for incident {incident.id}")
+    logger.info(f"Jira ticket creation complete for incident {incident.id}")
