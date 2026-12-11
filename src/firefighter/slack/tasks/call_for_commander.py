@@ -14,15 +14,16 @@ as nobody has:
   escalated, P1 and P2 by default: nobody is paged for a P3, which is only called for.
 - an incident that is never escalated is called for at a slower pace, every
   `FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES`, and with no end: nothing else
-  would ever ask for its Commander.
+  would ever ask for its Commander. These calls are only made during office hours: an
+  incident that can wait does not fill its channel overnight.
 
 Everything is counted from the latest call: an incident lowered to P4 or P5, then raised again,
 is called for again and starts over.
 
 It stops as soon as someone takes the role, when the incident is mitigated or closed, or when
 it is lowered to P4 or P5, which need no Commander. Unlike
-the other reminders it runs at any hour: an incident without an owner does not wait for the
-office to open.
+the other reminders it runs at any hour for a P1 or a P2: an incident without an owner does
+not wait for the office to open.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
+from firefighter.firefighter.utils import is_during_office_hours
 from firefighter.incidents.enums import IncidentStatus
 from firefighter.incidents.models.incident import Incident
 
@@ -200,7 +202,8 @@ def _call_again(incident: Incident, now: datetime) -> None:
         reminder_interval = timedelta(
             minutes=settings.FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES
         )
-        if not reminder_interval:
+        # An incident that can wait is not called for at night or over the weekend
+        if not reminder_interval or not is_during_office_hours(timezone.localtime(now)):
             return
     else:
         reminder_interval = timedelta(

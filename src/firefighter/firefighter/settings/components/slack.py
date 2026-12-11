@@ -112,7 +112,7 @@ FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES: int = max(
         "FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES", cast=int, default=30
     ),
 )
-"""Time between two calls for a Commander on an incident that is never escalated (a P3 by default). With no escalation to end them, these calls are repeated until someone takes the role: `FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES` does not apply. Set to 0 to ask only once."""
+"""Time between two calls for a Commander on an incident that is never escalated (a P3 by default). With no escalation to end them, these calls are repeated until someone takes the role, during office hours only (Monday to Friday, 9:00 to 17:59): `FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES` does not apply. Set to 0 to ask only once."""
 FF_COMMANDER_CALL_ONCALL_SERVICE: str = config(
     "FF_COMMANDER_CALL_ONCALL_SERVICE", default=""
 )

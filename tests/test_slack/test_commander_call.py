@@ -301,6 +301,14 @@ class TestCallForCommanderTask:
         # The locks and the marks of the task
         cache.clear()
 
+    @pytest.fixture(autouse=True)
+    def office_hours(self, mocker: MockerFixture) -> MagicMock:
+        """Whether the office is open when the task runs. Open, unless a test says otherwise."""
+        return mocker.patch(
+            "firefighter.slack.tasks.call_for_commander.is_during_office_hours",
+            return_value=True,
+        )
+
     @pytest.fixture
     def send(self, mocker: MockerFixture) -> MagicMock:
         return mocker.patch.object(IncidentChannel, "send_message_and_save")
@@ -623,6 +631,32 @@ class TestCallForCommanderTask:
         )
         call_for_commander()
         send.assert_not_called()
+
+    def test_a_p3_is_not_reminded_outside_office_hours(
+        self, send: MagicMock, office_hours: MagicMock
+    ) -> None:
+        """It can wait: its channel is not filled overnight or over the weekend."""
+        self._incident(called_minutes_ago=31, priority_value=3)
+
+        office_hours.return_value = False
+        call_for_commander()
+        send.assert_not_called()
+
+        # The office opens: the call is made again
+        office_hours.return_value = True
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+    @pytest.mark.parametrize("priority_value", [1, 2])
+    def test_a_p1_or_a_p2_is_reminded_at_any_hour(
+        self, send: MagicMock, office_hours: MagicMock, priority_value: int
+    ) -> None:
+        office_hours.return_value = False
+        self._incident(called_minutes_ago=16, priority_value=priority_value)
+
+        call_for_commander()
+
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
 
     def test_a_p2_is_not_reminded_after_its_two_hours(self, send: MagicMock) -> None:
         incident = self._incident(called_minutes_ago=200, priority_value=2)
