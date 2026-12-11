@@ -44,6 +44,32 @@ class TestGetJiraUserFromUser:
         mock_jira_client.get_jira_user_from_jira_id.assert_called_once()
         assert result == mock_fallback_user
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            JiraUserNotFoundError("User not found in Jira."),
+            ValueError("Invalid username ''"),
+        ],
+        ids=["no_jira_account", "no_email"],
+    )
+    @patch("firefighter.raid.service.jira_client")
+    def test_get_jira_user_fallback_when_user_has_no_jira_account(
+        self, mock_jira_client, error, admin_user, caplog
+    ):
+        """A user without a Jira account, such as a service user, gets the default Jira user."""
+        mock_jira_client.get_jira_user_from_user.side_effect = error
+        mock_fallback_user = Mock()
+        mock_fallback_user.id = "fallback_id"
+        mock_jira_client.get_jira_user_from_jira_id.return_value = mock_fallback_user
+
+        with caplog.at_level("WARNING", logger="firefighter.raid.service"):
+            result = get_jira_user_from_user(admin_user)
+
+        mock_jira_client.get_jira_user_from_jira_id.assert_called_once()
+        assert result == mock_fallback_user
+        # An expected case: it must not be logged as an error
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
     @patch("firefighter.raid.service.jira_client")
     @patch("firefighter.raid.service.JiraUser")
     def test_get_jira_user_fallback_to_db(self, mock_jira_user_model, mock_jira_client, admin_user):
