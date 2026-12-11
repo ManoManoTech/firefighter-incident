@@ -9,7 +9,7 @@ webhook can declare an incident (see ADR-0002):
 - [save_not_applicable_impacts][firefighter.api.incident_declaration.save_not_applicable_impacts]
   records the impacts nobody assessed.
 - [open_channel_and_ticket][firefighter.api.incident_declaration.open_channel_and_ticket]
-  runs, after the answer, the steps a Slack declaration runs.
+  runs, after the answer and in a Celery task, the steps a Slack declaration runs.
 """
 
 from __future__ import annotations
@@ -52,12 +52,12 @@ PLATFORM_ALL: Final = "platform-All"
 """Platform sent to Jira for an incident declared through the API, which carries none."""
 
 
-def find_open_incident(dedup_key: Any) -> Incident | None:
+def find_open_incident(dedup_key: str | None) -> Incident | None:
     """The open incident that carries this `dedup_key`, if there is one.
 
     Open means not past Mitigated, as in the constraint on `Incident.dedup_key`.
     """
-    if not isinstance(dedup_key, str) or not dedup_key:
+    if not dedup_key:
         return None
     return (
         Incident.objects.filter(
@@ -80,8 +80,8 @@ def prepare_incident_payload(data: Mapping[str, Any]) -> tuple[dict[str, Any], l
 
     With `on_invalid: replace`, a priority, an environment or a category that is missing, empty
     or unknown is replaced by the default of its kind, a title, a description or a `dedup_key`
-    that is too long is truncated, a missing description is replaced, and a line at the end of
-    the description says what was replaced.
+    that is too long is truncated, a missing description is replaced, a blank `dedup_key` is
+    dropped, and a line at the end of the description says what was replaced.
 
     Without it, a category closed to new incidents is refused, as in the declaration forms.
 
@@ -115,9 +115,11 @@ def prepare_incident_payload(data: Mapping[str, Any]) -> tuple[dict[str, Any], l
     replaced: list[str] = []
     _prepare_priority(payload, replaced, replace=replace)
     _prepare_environment(payload, replaced, replace=replace)
+    _normalize_dedup_key(payload)
     if replace:
         _replace_category(payload, replaced)
         _truncate_title(payload, replaced)
+        _drop_blank_dedup_key(payload, replaced)
         _truncate_dedup_key(payload, replaced)
         _finish_description(payload, replaced)
     else:
@@ -128,15 +130,23 @@ def prepare_incident_payload(data: Mapping[str, Any]) -> tuple[dict[str, Any], l
 def dedup_key_of(data: Mapping[str, Any]) -> str | None:
     """The `dedup_key` a request is looked up and stored with, or None when it has none.
 
-    With `on_invalid: replace` a key that is too long is truncated, here as in
+    The key is read as the serializer stores it: as text, without the spaces around it. With
+    `on_invalid: replace` a key that is too long is truncated, here as in
     `prepare_incident_payload`, so that the same request always finds its incident.
     """
-    dedup_key = data.get("dedup_key")
-    if not isinstance(dedup_key, str) or not dedup_key:
+    dedup_key = _dedup_key_text(data.get("dedup_key"))
+    if not dedup_key:
         return None
     if data.get("on_invalid") == ON_INVALID_REPLACE:
         return dedup_key[:DEDUP_KEY_MAX_LENGTH]
     return dedup_key
+
+
+def _dedup_key_text(raw_key: Any) -> str | None:
+    """A `dedup_key` as the serializer stores it, or None when it is not a text or a number."""
+    if isinstance(raw_key, bool) or not isinstance(raw_key, str | int | float):
+        return None
+    return str(raw_key).strip()
 
 
 def _is_blank(value: Any) -> bool:
@@ -166,8 +176,13 @@ def _environment_from_value(raw_value: Any) -> Environment | None:
         alias.lower(): value
         for alias, value in settings.FF_API_ENVIRONMENT_ALIASES.items()
     }
-    text = aliases.get(text.lower(), text)
-    return Environment.objects.filter(value__iexact=text).first()
+    aliased = aliases.get(text.lower())
+    environment = Environment.objects.filter(value__iexact=aliased or text).first()
+    if aliased and environment is None:
+        logger.warning(
+            f"FF_API_ENVIRONMENT_ALIASES maps '{text}' to '{aliased}', which is not the value of an environment"
+        )
+    return environment
 
 
 def _prepare_priority(
@@ -179,6 +194,9 @@ def _prepare_priority(
     priority: Priority | None = None
     if not _is_blank(raw_id):
         priority = _get_by_id(Priority, raw_id)
+        if priority is None and replace and not _is_blank(raw_value):
+            # An id that is unknown does not hide a value that is known
+            priority = _priority_from_value(raw_value)
     elif not _is_blank(raw_value):
         priority = _priority_from_value(raw_value)
         if priority is None and not replace:
@@ -201,6 +219,8 @@ def _prepare_environment(
     environment: Environment | None = None
     if not _is_blank(raw_id):
         environment = _get_by_id(Environment, raw_id)
+        if environment is None and replace and not _is_blank(raw_value):
+            environment = _environment_from_value(raw_value)
     elif not _is_blank(raw_value):
         environment = _environment_from_value(raw_value)
         if environment is None and not replace:
@@ -246,6 +266,20 @@ def _reject_closed_category(payload: dict[str, Any]) -> None:
                 "This incident category is closed to new incidents."
             ]
         })
+
+
+def _normalize_dedup_key(payload: dict[str, Any]) -> None:
+    """Hand the serializer the key the early lookup used: as text, without spaces around it."""
+    dedup_key = _dedup_key_text(payload.get("dedup_key"))
+    if dedup_key is not None:
+        payload["dedup_key"] = dedup_key
+
+
+def _drop_blank_dedup_key(payload: dict[str, Any], replaced: list[str]) -> None:
+    """A key that is empty identifies nothing: the incident is declared without one."""
+    if payload.get("dedup_key") == "":
+        del payload["dedup_key"]
+        replaced.append("dedup_key")
 
 
 def _truncate_dedup_key(payload: dict[str, Any], replaced: list[str]) -> None:
@@ -304,14 +338,33 @@ def save_not_applicable_impacts(incident: Incident) -> None:
     SelectImpactForm(not_applicable_impacts()).save(incident=incident)
 
 
+def _needs_channel(incident: Incident) -> bool:
+    return (
+        settings.ENABLE_SLACK
+        and incident.priority.value <= CHANNEL_MAX_PRIORITY_VALUE
+        and not hasattr(incident, "conversation")
+    )
+
+
+def _needs_ticket(incident: Incident) -> bool:
+    return settings.ENABLE_RAID and not hasattr(incident, "jira_ticket")
+
+
+def needs_channel_or_ticket(incident: Incident) -> bool:
+    """Whether a step of `open_channel_and_ticket` is still to be done for this incident."""
+    return _needs_channel(incident) or _needs_ticket(incident)
+
+
 def open_channel_and_ticket(incident: Incident) -> None:
     """Run what a Slack declaration runs once the incident exists.
 
     The Slack channel for P1 to P3, then the Jira ticket for every priority: the order of
     the Slack declaration, in which the Jira step refreshes the announcement of the channel.
 
-    Called after the answer to the caller. A failure of one step is logged and does not
-    prevent the other: the incident exists whatever happens here.
+    Called after the answer to the caller, by the `api.open_incident_channel_and_ticket`
+    task. A step already done is skipped, so that it can run again for the same incident. A
+    failure of one step is logged and does not prevent the other: the incident exists
+    whatever happens here.
     """
     impacts_data = not_applicable_impacts()
     jira_extra_fields: dict[str, Any] = {
@@ -319,7 +372,7 @@ def open_channel_and_ticket(incident: Incident) -> None:
         "platforms": [PLATFORM_ALL],
     }
 
-    if incident.priority.value <= CHANNEL_MAX_PRIORITY_VALUE:
+    if _needs_channel(incident):
         try:
             create_incident_conversation.send(
                 "api",
@@ -332,15 +385,15 @@ def open_channel_and_ticket(incident: Incident) -> None:
                 f"Could not open the Slack channel of incident #{incident.id} declared through the API"
             )
 
-    if settings.ENABLE_RAID:
+    # Read again: the channel, which the Jira step looks for, was created on another
+    # instance of the incident
+    incident = Incident.objects.get(pk=incident.pk)
+    if _needs_ticket(incident):
         try:
             from firefighter.raid.incident_ticket import (
                 create_jira_ticket_for_incident,
             )
 
-            # Read again: the channel, which the Jira step looks for, was created on
-            # another instance of the incident
-            incident = Incident.objects.get(pk=incident.pk)
             create_jira_ticket_for_incident(
                 incident, incident.created_by, impacts_data, jira_extra_fields
             )

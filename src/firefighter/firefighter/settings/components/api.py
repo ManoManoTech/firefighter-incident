@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from decouple import Csv
 
 from firefighter.firefighter.settings.settings_utils import (
@@ -10,14 +12,35 @@ from firefighter.firefighter.settings.settings_utils import (
     config,
 )
 
-FF_API_ENVIRONMENT_ALIASES: dict[str, str] = {
-    alias.strip(): value.strip()
-    for alias, _, value in (
-        pair.partition(":")
-        for pair in config("FF_API_ENVIRONMENT_ALIASES", default="", cast=Csv())
-    )
-    if alias.strip() and value.strip()
-}
+logger = logging.getLogger(__name__)
+
+
+def _parse_environment_aliases(raw: str) -> dict[str, str]:
+    """Read `alias:value` pairs separated by commas. A pair that cannot be read is left out, with a warning.
+
+    A mistake in this setting must not stop the application: the route then only knows the
+    values of the environments.
+    """
+    try:
+        pairs: list[str] = list(Csv(cast=str)(raw))
+    except ValueError as exc:
+        logger.warning(f"FF_API_ENVIRONMENT_ALIASES cannot be read ({exc}): no alias is used")
+        return {}
+    aliases: dict[str, str] = {}
+    for pair in pairs:
+        parts = [part.strip() for part in pair.split(":")]
+        if len(parts) != 2 or not all(parts):
+            logger.warning(
+                f"FF_API_ENVIRONMENT_ALIASES: '{pair}' is not an 'alias:value' pair and is ignored"
+            )
+            continue
+        aliases[parts[0]] = parts[1]
+    return aliases
+
+
+FF_API_ENVIRONMENT_ALIASES: dict[str, str] = _parse_environment_aliases(
+    config("FF_API_ENVIRONMENT_ALIASES", default="")
+)
 """Other names under which `POST /incidents` accepts an environment, as `alias:value` pairs separated by commas, e.g. `prod:PRD,production:PRD`. Empty by default: the route then only knows the values of the environments, whatever the case. Useful when the callers, such as monitors, name the environments differently."""
 
 # DRF - Django REST Framework settings
