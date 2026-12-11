@@ -95,10 +95,18 @@ class IncidentManager(models.Manager["Incident"]):
         except Incident.DoesNotExist:
             return None
 
-    def declare(self, **kwargs: Any) -> Incident:
+    def declare(
+        self, *, assign_roles_to_creator: bool = True, **kwargs: Any
+    ) -> Incident:
         """Create an Incident and its first IncidentUpdate.
         Send the incident_created signal.
         Returns the saved incident, no need to .save().
+
+        Args:
+            assign_roles_to_creator: Give the required roles, Commander included, to the creator.
+                False when the creator cannot hold a role, such as a service user that declares
+                incidents for a machine: the roles are then left unassigned, for a responder to take.
+            **kwargs: The fields of the incident.
         """
         with transaction.atomic():
             if "private" not in kwargs:
@@ -108,14 +116,17 @@ class IncidentManager(models.Manager["Incident"]):
                     value=kwargs["priority"].value
                 )
             incident: Incident = super().create(**kwargs)
-            for required_default_role in IncidentRoleType.objects.filter(required=True):
-                incident.roles_set.add(
-                    IncidentRole.objects.create(
-                        incident=incident,
-                        role_type=required_default_role,
-                        user=incident.created_by,
+            if assign_roles_to_creator:
+                for required_default_role in IncidentRoleType.objects.filter(
+                    required=True
+                ):
+                    incident.roles_set.add(
+                        IncidentRole.objects.create(
+                            incident=incident,
+                            role_type=required_default_role,
+                            user=incident.created_by,
+                        )
                     )
-                )
 
             first_incident_update = IncidentUpdate(
                 title=incident.title,
@@ -124,7 +135,7 @@ class IncidentManager(models.Manager["Incident"]):
                 priority=incident.priority,
                 incident_category=incident.incident_category,
                 created_by=incident.created_by,
-                commander=incident.created_by,
+                commander=incident.created_by if assign_roles_to_creator else None,
                 incident=incident,
                 event_ts=incident.created_at,
             )

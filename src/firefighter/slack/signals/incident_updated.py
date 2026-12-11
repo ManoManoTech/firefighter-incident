@@ -12,6 +12,7 @@ from firefighter.incidents.signals import incident_key_events_updated, incident_
 from firefighter.slack.messages.slack_messages import (
     SlackMessageDeployWarning,
     SlackMessageIncidentCategoryGuidance,
+    SlackMessageIncidentCommanderCall,
     SlackMessageIncidentDowngradeHint,
     SlackMessageIncidentRolesUpdated,
     SlackMessageIncidentStatusUpdated,
@@ -234,6 +235,39 @@ def incident_updated_category_guidance_handler(
 
     incident.conversation.send_message_and_save(
         SlackMessageIncidentCategoryGuidance(incident)
+    )
+
+
+@receiver(signal=incident_updated, sender="update_status")
+def incident_updated_call_for_a_commander_handler(
+    sender: Any,
+    incident: Incident,
+    incident_update: IncidentUpdate,
+    updated_fields: list[str],
+    **kwargs: Any,
+) -> None:
+    """Ask for a Commander again when an incident that has none comes back to P1-P3.
+
+    The call is made when the channel opens. An incident lowered to P4 or P5 is let go, and
+    its channel stays: raised again, it would otherwise never be called for again. The
+    `slack.call_for_commander` task counts from this new call.
+    """
+    old_priority: Priority | None = kwargs.get("old_priority")
+    if (
+        "priority_id" not in updated_fields
+        or old_priority is None
+        or old_priority.value <= 3
+        or incident.priority.value > 3
+    ):
+        return
+    if (
+        incident.commander is not None
+        or incident.status >= IncidentStatus.MITIGATED
+        or not incident_has_writable_channel(incident)
+    ):
+        return
+    incident.conversation.send_message_and_save(
+        SlackMessageIncidentCommanderCall(incident)
     )
 
 

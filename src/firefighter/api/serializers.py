@@ -203,6 +203,20 @@ class IncidentMetricSerializer(serializers.ModelSerializer[IncidentMetric]):
         exclude = ["id", "incident"]
 
 
+def _can_hold_roles(creator: User | None) -> bool:
+    """Whether the creator of an incident declared through the API can be given its roles.
+
+    A role is of no use to a bot user (`User.bot`), such as a service user that declares
+    incidents for a machine: nothing FireFighter addresses to the Commander would reach anyone.
+    The roles are then left unassigned, and FireFighter asks the responders to take them.
+
+    The flag is what decides, and not whether the user is linked to a Slack account: a person
+    is linked on their first incident only, and a service user can have an email that Slack
+    knows.
+    """
+    return creator is None or not creator.bot
+
+
 class IncidentCreateRequestSerializer(serializers.Serializer[Any]):
     """What `POST /incidents` accepts. Only used to document the route.
 
@@ -331,7 +345,12 @@ class IncidentSerializer(TaggitSerializer, serializers.ModelSerializer[Incident]
     def create(self, validated_data: dict[str, Any]) -> Incident:
         dedup_key = validated_data.get("dedup_key")
         try:
-            return Incident.objects.declare(**validated_data)
+            return Incident.objects.declare(
+                assign_roles_to_creator=_can_hold_roles(
+                    validated_data.get("created_by")
+                ),
+                **validated_data,
+            )
         except IntegrityError:
             # An open incident (status <= Mitigated) already exists with this
             # dedup_key (enforced by the partial unique constraint). Treat the
