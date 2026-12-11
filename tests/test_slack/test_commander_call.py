@@ -296,6 +296,7 @@ class TestCallForCommanderTask:
         settings.FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES = 120
         settings.FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES = 30
         settings.FF_COMMANDER_CALL_ONCALL_SERVICE = ""
+        settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY = 2
         # The locks and the marks of the task
         cache.clear()
 
@@ -523,7 +524,7 @@ class TestCallForCommanderTask:
     def test_escalates_only_once_and_the_reminders_are_over(
         self, send: MagicMock
     ) -> None:
-        incident = self._incident(called_minutes_ago=125, priority_value=3)
+        incident = self._incident(called_minutes_ago=125, priority_value=2)
 
         call_for_commander()
         assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
@@ -575,6 +576,44 @@ class TestCallForCommanderTask:
 
         assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
         assert send.call_args.args[0].oncall_notified is False
+
+    def test_a_p3_is_never_escalated(
+        self, send: MagicMock, mocker: MockerFixture, settings: SettingsWrapper
+    ) -> None:
+        """Nobody is paged for a P3: it is called for, reminded, and that is all."""
+        settings.ENABLE_PAGERDUTY = True
+        settings.FF_COMMANDER_CALL_ONCALL_SERVICE = "PSERVICE"
+        trigger = self._fake_pagerduty(mocker).trigger_oncall.trigger_oncall
+        self._incident(called_minutes_ago=125, priority_value=3)
+
+        call_for_commander()
+
+        send.assert_not_called()
+        trigger.assert_not_called()
+
+    def test_a_p3_is_still_reminded(self, send: MagicMock) -> None:
+        self._incident(called_minutes_ago=16, priority_value=3)
+
+        call_for_commander()
+
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+    def test_a_p2_is_escalated(self, send: MagicMock) -> None:
+        self._incident(called_minutes_ago=125, priority_value=2)
+
+        call_for_commander()
+
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
+
+    def test_the_priorities_that_are_escalated_are_a_setting(
+        self, send: MagicMock, settings: SettingsWrapper
+    ) -> None:
+        settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY = 3
+        self._incident(called_minutes_ago=125, priority_value=3)
+
+        call_for_commander()
+
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
 
     def test_no_escalation_when_the_delay_is_zero(
         self, send: MagicMock, settings: SettingsWrapper

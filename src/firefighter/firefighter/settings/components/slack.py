@@ -102,6 +102,10 @@ FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES: int = max(
     0, config("FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES", cast=int, default=30)
 )
 """Same as `FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES`, for an incident of the highest priority (P1)."""
+FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY: int = max(
+    0, config("FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY", cast=int, default=2)
+)
+"""Lowest priority that is escalated for lack of a Commander: 2, the default, escalates a P1 or a P2 and never a P3, which only gets the call and its reminders. Set to 3 to escalate every incident that has a channel, to 0 to never escalate."""
 FF_COMMANDER_CALL_ONCALL_SERVICE: str = config(
     "FF_COMMANDER_CALL_ONCALL_SERVICE", default=""
 )

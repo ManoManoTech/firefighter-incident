@@ -10,7 +10,8 @@ as nobody has:
   `FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES`;
 - it escalates once, after `FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES` (or the P1 delay): a
   message in the channel and, when a PagerDuty service is configured, a notification of the
-  on-call.
+  on-call. Only the priorities up to `FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY` are
+  escalated, P1 and P2 by default: nobody is paged for a P3, which is only called for.
 
 Everything is counted from the latest call: an incident lowered to P4 or P5, then raised again,
 is called for again and starts over.
@@ -63,6 +64,9 @@ LOWEST_PRIORITY_WITH_A_COMMANDER = 3
 
 
 def _escalation_delay(incident: Incident) -> timedelta:
+    """Time without a Commander before the escalation. Zero for an incident that is never escalated."""
+    if incident.priority.value > settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY:
+        return timedelta(0)
     minutes = (
         settings.FF_COMMANDER_CALL_ESCALATION_DELAY_P1_MINUTES
         if incident.priority.value == HIGHEST_PRIORITY_VALUE
