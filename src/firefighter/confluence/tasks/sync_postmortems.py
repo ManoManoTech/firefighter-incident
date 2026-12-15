@@ -4,6 +4,7 @@ import logging
 from typing import cast
 
 from celery import shared_task
+from django.conf import settings
 from django.db.utils import IntegrityError
 
 from firefighter.confluence.models import PostMortem
@@ -19,8 +20,11 @@ logger = logging.getLogger(__name__)
 
 @shared_task(name="confluence.sync_postmortems")
 def sync_postmortems() -> None:
+    if not getattr(settings, "ENABLE_CONFLUENCE_POSTMORTEM", False):
+        logger.info("Confluence post-mortems are disabled, skipping post-mortems sync.")
+        return
     all_pm = confluence_service.get_page_descendant_pages(
-        confluence_service.POSTMORTEM_FOLDER_ID
+        confluence_service.postmortem_folder_id
     )
     pm_missing_incident = []
     pm_no_match = []

@@ -106,7 +106,9 @@ class CloseModal(
                         ),
                     ]
                 elif reason[0] == "STATUS_NOT_POST_MORTEM":
-                    has_confluence = getattr(settings, "ENABLE_CONFLUENCE", False)
+                    has_confluence = getattr(
+                        settings, "ENABLE_CONFLUENCE_POSTMORTEM", False
+                    )
                     if has_confluence:
                         detail_text = f"This status is required. Please update the status to _{IncidentStatus.POST_MORTEM.label}_ and *fill the post-mortem on Confluence* before closing the incident."
                     else:
