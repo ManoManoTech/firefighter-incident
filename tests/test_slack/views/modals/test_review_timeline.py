@@ -91,6 +91,7 @@ def record_consistent_timeline(incident: Incident) -> None:
     )
 
 
+@pytest.mark.django_db
 class TestBuildCarryOverPayload:
     @staticmethod
     def test_roundtrip_excludes_status_and_stringifies_ids() -> None:
