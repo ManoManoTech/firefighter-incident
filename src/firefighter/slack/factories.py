@@ -5,7 +5,7 @@ import string
 from typing import Any
 
 from django.utils import timezone
-from factory import LazyFunction, RelatedFactory, SubFactory
+from factory import LazyFunction, RelatedFactory, Sequence, SubFactory
 from factory.django import DjangoModelFactory
 from factory.faker import Faker
 from factory.fuzzy import FuzzyChoice
@@ -69,7 +69,8 @@ class SlackConversationFactory(DjangoModelFactory[Conversation]):
     created_at = LazyFunction(timezone.now)  # type: ignore[no-untyped-call]
     updated_at = LazyFunction(timezone.now)  # type: ignore[no-untyped-call]
     members = RelatedFactory(UserFactory)  # type: ignore[no-untyped-call]
-    tag = Faker("slug")  # type: ignore[no-untyped-call]
+    # A non-empty tag is unique: a random slug would sometimes repeat within a test.
+    tag = Sequence(lambda n: f"conversation-{n}")  # type: ignore[no-untyped-call]
 
 
 class IncidentChannelFactory(SlackConversationFactory):
