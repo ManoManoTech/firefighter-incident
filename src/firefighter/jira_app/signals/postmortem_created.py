@@ -187,7 +187,7 @@ def postmortem_created_handler(
         f"(status={incident_update.status}, needs_postmortem={incident.needs_postmortem})"
     )
 
-    enable_confluence = getattr(settings, "ENABLE_CONFLUENCE", False)
+    enable_confluence = getattr(settings, "ENABLE_CONFLUENCE_POSTMORTEM", False)
     enable_jira_postmortem = getattr(settings, "ENABLE_JIRA_POSTMORTEM", False)
 
     confluence_pm = None

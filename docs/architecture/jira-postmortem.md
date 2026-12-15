@@ -50,8 +50,11 @@ JIRA_FIELD_INCIDENT_CATEGORY=customfield_12369
 | Mode | Config | Behavior |
 |------|--------|----------|
 | **Confluence only** | `ENABLE_CONFLUENCE=true`, `ENABLE_JIRA_POSTMORTEM=false` | Legacy (Confluence only) |
-| **Jira only** | `ENABLE_CONFLUENCE=false`, `ENABLE_JIRA_POSTMORTEM=true` | Target (Jira only) |
-| **Dual mode** | Both enabled | Migration (both backends) |
+| **Jira only** | `ENABLE_CONFLUENCE=false`, `ENABLE_JIRA_POSTMORTEM=true` | Jira post-mortems, no Confluence features |
+| **Jira post-mortems + Confluence runbooks** | `ENABLE_CONFLUENCE=true`, `ENABLE_CONFLUENCE_POSTMORTEM=false`, `ENABLE_JIRA_POSTMORTEM=true` | Target (Jira post-mortems, runbooks kept) |
+| **Dual mode** | `ENABLE_CONFLUENCE=true`, `ENABLE_JIRA_POSTMORTEM=true` | Migration (both backends) |
+
+`ENABLE_CONFLUENCE_POSTMORTEM` defaults to `ENABLE_CONFLUENCE`: it only needs to be set to turn Confluence post-mortems off while keeping the app for its runbooks.
 
 ### Pre-populated fields (cheat sheet)
 
@@ -223,13 +226,18 @@ JIRA_FIELD_INCIDENT_CATEGORY=customfield_12369
 
 ### Deployment Modes
 
-FireFighter supports three deployment modes:
+`ENABLE_CONFLUENCE` installs the Confluence app. Whether it creates post-mortems is decided by `ENABLE_CONFLUENCE_POSTMORTEM`, which defaults to `ENABLE_CONFLUENCE` and is always `false` without the app. The runbooks have their own switch, `ENABLE_CONFLUENCE_RUNBOOKS`, with the same default.
 
-| Mode | `ENABLE_CONFLUENCE` | `ENABLE_JIRA_POSTMORTEM` | Behavior |
-|------|---------------------|--------------------------|----------|
-| **Confluence only** (legacy) | `true` | `false` | Creates post-mortems only in Confluence |
-| **Jira only** | `false` | `true` | Creates post-mortems only in Jira |
-| **Dual mode** (migration) | `true` | `true` | Creates post-mortems in **both** Confluence and Jira |
+FireFighter supports four deployment modes:
+
+| Mode | `ENABLE_CONFLUENCE` | `ENABLE_CONFLUENCE_POSTMORTEM` | `ENABLE_JIRA_POSTMORTEM` | Behavior |
+|------|---------------------|--------------------------------|--------------------------|----------|
+| **Confluence only** (legacy) | `true` | `true` (default) | `false` | Creates post-mortems only in Confluence |
+| **Jira only** | `false` | `false` (forced) | `true` | Creates post-mortems only in Jira, no runbooks |
+| **Jira post-mortems + Confluence runbooks** | `true` | `false` | `true` | Creates post-mortems only in Jira, keeps the Confluence runbooks |
+| **Dual mode** (migration) | `true` | `true` (default) | `true` | Creates post-mortems in **both** Confluence and Jira |
+
+Existing Confluence post-mortems stay visible while the app is installed, whatever `ENABLE_CONFLUENCE_POSTMORTEM` says: only the creation and the "post-mortem required" checks follow it.
 
 **Example configurations**:
 
@@ -243,8 +251,14 @@ ENABLE_CONFLUENCE=true
 ENABLE_JIRA_POSTMORTEM=true
 JIRA_POSTMORTEM_PROJECT_KEY=INCIDENT
 
-# Jira only (target state)
+# Jira only, without any Confluence feature
 ENABLE_CONFLUENCE=false
+ENABLE_JIRA_POSTMORTEM=true
+JIRA_POSTMORTEM_PROJECT_KEY=INCIDENT
+
+# Jira post-mortems, Confluence runbooks kept (target state)
+ENABLE_CONFLUENCE=true
+ENABLE_CONFLUENCE_POSTMORTEM=false
 ENABLE_JIRA_POSTMORTEM=true
 JIRA_POSTMORTEM_PROJECT_KEY=INCIDENT
 ```
@@ -519,7 +533,7 @@ Update environment variables with correct field IDs.
 
 ### Step 3: Enable Dual Mode
 
-Deploy with both backends enabled for testing:
+Deploy with both backends enabled for testing (`ENABLE_CONFLUENCE_POSTMORTEM` defaults to `true` with the app):
 
 ```bash
 ENABLE_CONFLUENCE=true
@@ -556,12 +570,15 @@ grep "JiraAPIError" logs/app.log
 
 ### Step 6: Switch to Jira-only
 
-Once confident, disable Confluence:
+Once confident, stop creating post-mortems on Confluence. To keep the Confluence runbooks, keep the app and turn off its post-mortems only:
 
 ```bash
-ENABLE_CONFLUENCE=false
+ENABLE_CONFLUENCE=true
+ENABLE_CONFLUENCE_POSTMORTEM=false
 ENABLE_JIRA_POSTMORTEM=true
 ```
+
+Without runbooks, disable the app instead (`ENABLE_CONFLUENCE=false`). Existing Confluence post-mortems are then no longer shown.
 
 ## Troubleshooting
 
@@ -570,13 +587,25 @@ ENABLE_JIRA_POSTMORTEM=true
 **Symptoms**: Modal closes but no post-mortem created, no error shown.
 
 **Causes**:
-- Both `ENABLE_CONFLUENCE` and `ENABLE_JIRA_POSTMORTEM` are `false`
+- Both `ENABLE_CONFLUENCE_POSTMORTEM` and `ENABLE_JIRA_POSTMORTEM` are `false` (note that `ENABLE_CONFLUENCE=true` alone is not enough when `ENABLE_CONFLUENCE_POSTMORTEM=false`)
 - Jira API credentials invalid
 
 **Solutions**:
 1. Check logs for error messages
 2. Verify environment variables are set correctly
 3. Test Jira API connectivity manually
+
+### Confluence runbooks disappeared
+
+**Symptoms**: the runbooks page and API answer 404, and the Runbooks menu entry is gone.
+
+**Causes**:
+- `ENABLE_CONFLUENCE` is `false` (for example after moving post-mortems to Jira)
+- `ENABLE_CONFLUENCE_RUNBOOKS` is `false`
+
+**Solutions**:
+1. Set `ENABLE_CONFLUENCE=true` and `ENABLE_CONFLUENCE_POSTMORTEM=false` to keep post-mortems on Jira only
+2. Re-enable the runbook periodic tasks in the admin (see [Celery tasks](../deploy/XX-tasks.md#confluence-tasks))
 
 ### Commander not assigned
 
@@ -663,6 +692,7 @@ from firefighter.jira_app.models import JiraPostMortem
 def test_dual_mode_postmortem_creation(settings):
     """Test creating post-mortem in dual mode."""
     settings.ENABLE_CONFLUENCE = True
+    settings.ENABLE_CONFLUENCE_POSTMORTEM = True
     settings.ENABLE_JIRA_POSTMORTEM = True
 
     incident = IncidentFactory()
