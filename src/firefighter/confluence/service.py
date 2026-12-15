@@ -32,12 +32,24 @@ class ConfluenceService:
     logger = logging.getLogger(__name__)
     _client: ConfluenceClient | None
 
-    POSTMORTEM_FOLDER_ID: int = int(settings.CONFLUENCE_POSTMORTEM_FOLDER_ID)
-    POSTMORTEM_TEMPLATE_PAGE_ID: int = int(
-        settings.CONFLUENCE_POSTMORTEM_TEMPLATE_PAGE_ID
-    )
-    RUNBOOKS_FOLDER_ID: int = int(settings.CONFLUENCE_RUNBOOKS_FOLDER_ID)
-    DEFAULT_SPACE: str = settings.CONFLUENCE_POSTMORTEM_SPACE
+    # The folder, template and space settings are only defined when their feature
+    # is enabled (see ENABLE_CONFLUENCE_POSTMORTEM and ENABLE_CONFLUENCE_RUNBOOKS),
+    # so they are read when used rather than when this module is imported.
+    @property
+    def postmortem_folder_id(self) -> int:
+        return int(settings.CONFLUENCE_POSTMORTEM_FOLDER_ID)
+
+    @property
+    def postmortem_template_page_id(self) -> int:
+        return int(settings.CONFLUENCE_POSTMORTEM_TEMPLATE_PAGE_ID)
+
+    @property
+    def runbooks_folder_id(self) -> int:
+        return int(settings.CONFLUENCE_RUNBOOKS_FOLDER_ID)
+
+    @property
+    def default_space(self) -> str:
+        return str(settings.CONFLUENCE_POSTMORTEM_SPACE)
 
     base_url: str = settings.CONFLUENCE_URL.removesuffix("/rest/api")
     """Confluence base URL. (with `/wiki`, without `/rest/api`)"""
@@ -98,14 +110,14 @@ class ConfluenceService:
         """
         # Get the body from the template page
         postmortem_template = (
-            self.client.get_page(self.POSTMORTEM_TEMPLATE_PAGE_ID)
+            self.client.get_page(self.postmortem_template_page_id)
         ).json()
         body = get_in(postmortem_template, "body.storage.value")
         logger.debug(body)
 
         # Create the postmortem with the template body
         page_created: ConfluencePage = self.create_page(
-            title, self.POSTMORTEM_FOLDER_ID, body
+            title, self.postmortem_folder_id, body
         )
 
         logger.debug("Postmortem page id: %s ", page_created.get("id"))
@@ -186,7 +198,7 @@ class ConfluenceService:
             ConfluencePage: The newly created page.
         """
         if not space:
-            space = self.DEFAULT_SPACE
+            space = self.default_space
         return self.client.create_page(title, parent_id, space, body).json()
 
     def move_page(

@@ -4,6 +4,7 @@ import logging
 import operator
 
 from celery import shared_task
+from django.conf import settings
 from django.utils.timezone import (  # type: ignore[attr-defined]
     datetime,
     get_current_timezone,
@@ -37,11 +38,16 @@ def archive_and_sort_postmortems(*, dry_run: bool = True) -> None:
     Args:
         dry_run (bool, optional): Should actions be performed? If True, Confluence will be accessed in read-only mode. Defaults to False.
     """
+    if not getattr(settings, "ENABLE_CONFLUENCE_POSTMORTEM", False):
+        logger.info(
+            "Confluence post-mortems are disabled, skipping post-mortems archiving."
+        )
+        return
     logger.info(f"Running in {'dry run' if dry_run else 'real'} mode")
 
     # 1. Get top level pages
     pm_to_sort, quarter_bins = _get_top_level_pages(
-        confluence_service.POSTMORTEM_FOLDER_ID
+        confluence_service.postmortem_folder_id
     )
 
     # 2. Create current quarter folder if it does not exist
@@ -172,7 +178,7 @@ def create_current_bin(
 ) -> int:
     res = confluence_service.create_page(
         f"Q{current_quarter} {current_year} Postmortems",
-        confluence_service.POSTMORTEM_FOLDER_ID,
+        confluence_service.postmortem_folder_id,
         body="",
     )
     page_id = int(get_in(res, "id"))
