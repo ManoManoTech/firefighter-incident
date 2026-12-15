@@ -8,7 +8,9 @@ import pytest
 from httpx import HTTPError
 from jira.exceptions import JIRAError
 
+from firefighter.jira_app.models import JiraIssue, JiraUser
 from firefighter.raid.client import (
+    RAID_DEFAULT_JIRA_QRAFT_USER_ID,
     RAID_JIRA_PROJECT_KEY,
     JiraAttachmentError,
     RaidJiraClient,
@@ -461,6 +463,266 @@ class TestRaidJiraClientBasics:
                 project="UP",
             )
         mock_jira_client.jira.create_issue.assert_called_once()
+
+    @staticmethod
+    def _jira_error(body: object, status_code: int = 400) -> JIRAError:
+        response = Mock()
+        response.json.return_value = body
+        return JIRAError(status_code=status_code, text="Refused", response=response)
+
+    def _invalid_reporter_error(self) -> JIRAError:
+        return self._jira_error({
+            "errorMessages": [],
+            "errors": {"reporter": "The reporter specified is not a user."},
+        })
+
+    def _create(self, client, reporter: str):
+        return client.create_issue(
+            issuetype="Incident",
+            summary="Issue",
+            description="Description",
+            assignee=None,
+            reporter=reporter,
+            priority=5,
+            project=RAID_JIRA_PROJECT_KEY,
+        )
+
+    def test_create_issue_refreshes_a_stale_reporter_account(
+        self, mock_jira_client, jira_user_factory, caplog
+    ):
+        """A recreated Atlassian account: the cached account id moves to the new one."""
+        stale = jira_user_factory(id="stale-account")
+        JiraIssue.objects.create(
+            id=777, key="OLD-1", summary="Old", description="", reporter=stale
+        )
+        mock_jira_client.jira.search_users.return_value = [
+            Mock(raw={"accountId": "new-account", "emailAddress": stale.user.email})
+        ]
+        mock_jira_client.jira.create_issue.side_effect = [
+            self._invalid_reporter_error(),
+            self._issue(f"{RAID_JIRA_PROJECT_KEY}-1"),
+        ]
+
+        result = self._create(mock_jira_client, "stale-account")
+
+        assert result["key"] == f"{RAID_JIRA_PROJECT_KEY}-1"
+        first_call, second_call = mock_jira_client.jira.create_issue.call_args_list
+        assert first_call.kwargs["reporter"] == {"id": "stale-account"}
+        assert second_call.kwargs["reporter"] == {"id": "new-account"}
+        assert second_call.kwargs["description"] == "Description"
+        assert JiraUser.objects.get(id="new-account").user == stale.user
+        assert not JiraUser.objects.filter(id="stale-account").exists()
+        assert JiraIssue.objects.get(id=777).reporter_id == "new-account"
+        assert "refreshed to new-account" in caplog.text
+
+    def test_create_issue_falls_back_to_default_reporter(
+        self, mock_jira_client, jira_user_factory, caplog
+    ):
+        """No other account for the person: the default account reports, naming them."""
+        stale = jira_user_factory(id="gone-account")
+        mock_jira_client.jira.search_users.return_value = []
+        mock_jira_client.jira.create_issue.side_effect = [
+            self._invalid_reporter_error(),
+            self._issue(f"{RAID_JIRA_PROJECT_KEY}-2"),
+        ]
+
+        result = self._create(mock_jira_client, "gone-account")
+
+        assert result["key"] == f"{RAID_JIRA_PROJECT_KEY}-2"
+        second_call = mock_jira_client.jira.create_issue.call_args_list[1]
+        assert second_call.kwargs["reporter"] == {"id": RAID_DEFAULT_JIRA_QRAFT_USER_ID}
+        assert f"Reported by {stale.user.email}" in second_call.kwargs["description"]
+        assert JiraUser.objects.filter(id="gone-account").exists()
+        assert any(
+            record.levelname == "ERROR" and "gone-account" in record.getMessage()
+            for record in caplog.records
+        )
+
+    def test_create_issue_default_reporter_names_an_unknown_account(
+        self, mock_jira_client
+    ):
+        """A refused account id that is not cached is named as such."""
+        mock_jira_client.jira.create_issue.side_effect = [
+            self._invalid_reporter_error(),
+            self._issue(f"{RAID_JIRA_PROJECT_KEY}-3"),
+        ]
+
+        self._create(mock_jira_client, "unknown-account")
+
+        second_call = mock_jira_client.jira.create_issue.call_args_list[1]
+        assert second_call.kwargs["reporter"] == {"id": RAID_DEFAULT_JIRA_QRAFT_USER_ID}
+        assert "Reported by unknown-account" in second_call.kwargs["description"]
+        mock_jira_client.jira.search_users.assert_not_called()
+
+    def test_create_issue_does_not_retry_when_default_reporter_is_refused(
+        self, mock_jira_client
+    ):
+        """No retry loop when the default account itself is refused."""
+        mock_jira_client.jira.create_issue.side_effect = self._invalid_reporter_error()
+
+        with pytest.raises(JIRAError):
+            self._create(mock_jira_client, RAID_DEFAULT_JIRA_QRAFT_USER_ID)
+        mock_jira_client.jira.create_issue.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("body", "status_code"),
+        [
+            pytest.param({"errors": {"summary": "Field required."}}, 400, id="other-field"),
+            pytest.param({"errors": {"reporter": "Refused."}}, 500, id="not-a-400"),
+            pytest.param(["not", "a", "dict"], 400, id="non-dict-body"),
+            pytest.param({"errorMessages": ["Bad request"]}, 400, id="no-field-errors"),
+        ],
+    )
+    def test_create_issue_raises_other_errors(
+        self, mock_jira_client, body, status_code
+    ):
+        """Only a refused reporter triggers the reporter fallback."""
+        mock_jira_client.jira.create_issue.side_effect = self._jira_error(
+            body, status_code
+        )
+
+        with pytest.raises(JIRAError):
+            self._create(mock_jira_client, "reporter123")
+        mock_jira_client.jira.create_issue.assert_called_once()
+
+    def test_create_issue_raises_on_unreadable_error_body(self, mock_jira_client):
+        """A 400 whose body is not JSON is not mistaken for a refused reporter."""
+        error = self._jira_error({})
+        error.response.json.side_effect = ValueError("not JSON")
+        mock_jira_client.jira.create_issue.side_effect = error
+
+        with pytest.raises(JIRAError):
+            self._create(mock_jira_client, "reporter123")
+        mock_jira_client.jira.create_issue.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("found_account_id", "email"),
+        [
+            pytest.param("same-account", "same.person@example.com", id="same-account-id"),
+            pytest.param("", "same.person@example.com", id="no-account-id"),
+            pytest.param("other-account", "", id="no-email"),
+        ],
+    )
+    def test_refresh_jira_user_keeps_the_account_when_nothing_better(
+        self, mock_jira_client, jira_user_factory, user_factory, found_account_id, email
+    ):
+        """Nothing is moved when Jira gives no other account id for the person."""
+        jira_user_factory(id="same-account", user=user_factory(email=email))
+        mock_jira_client.jira.search_users.return_value = [
+            Mock(raw={"accountId": found_account_id, "emailAddress": email})
+        ]
+
+        assert mock_jira_client.refresh_jira_user("same-account") is None
+        assert JiraUser.objects.filter(id="same-account").exists()
+
+    @pytest.mark.parametrize(
+        "found",
+        [
+            pytest.param({"emailAddress": "someone.else@example.com"}, id="other-email"),
+            pytest.param({"active": False}, id="inactive"),
+            pytest.param({"accountType": "customer"}, id="customer-account"),
+        ],
+    )
+    def test_refresh_jira_user_ignores_a_hit_that_is_not_the_person(
+        self, mock_jira_client, jira_user_factory, found
+    ):
+        """Only an exact email match on an active Atlassian account is trusted."""
+        stale = jira_user_factory(id="stale-account")
+        mock_jira_client.jira.search_users.return_value = [
+            Mock(
+                raw={
+                    "accountId": "new-account",
+                    "emailAddress": stale.user.email,
+                    **found,
+                }
+            )
+        ]
+
+        assert mock_jira_client.refresh_jira_user("stale-account") is None
+        assert JiraUser.objects.filter(id="stale-account").exists()
+        assert not JiraUser.objects.filter(id="new-account").exists()
+
+    def test_refresh_jira_user_skips_the_deactivated_old_account(
+        self, mock_jira_client, jira_user_factory
+    ):
+        """The old account, deactivated, comes back in the search: the new one is used."""
+        stale = jira_user_factory(id="stale-account")
+        email = stale.user.email
+        mock_jira_client.jira.search_users.return_value = [
+            Mock(raw={"accountId": "stale-account", "emailAddress": email, "active": False}),
+            Mock(raw={"accountId": "new-account", "emailAddress": email, "active": True}),
+        ]
+
+        refreshed = mock_jira_client.refresh_jira_user("stale-account")
+
+        assert refreshed is not None
+        assert refreshed.id == "new-account"
+        mock_jira_client.jira.search_users.assert_called_once_with(query=email)
+
+    def test_refresh_jira_user_ignores_two_active_accounts(
+        self, mock_jira_client, jira_user_factory
+    ):
+        """Two active accounts with the same email: no way to choose, nothing moves."""
+        stale = jira_user_factory(id="stale-account")
+        email = stale.user.email
+        mock_jira_client.jira.search_users.return_value = [
+            Mock(raw={"accountId": "new-account", "emailAddress": email}),
+            Mock(raw={"accountId": "other-account", "emailAddress": email}),
+        ]
+
+        assert mock_jira_client.refresh_jira_user("stale-account") is None
+        assert JiraUser.objects.filter(id="stale-account").exists()
+
+    def test_refresh_jira_user_survives_a_failed_search(
+        self, mock_jira_client, jira_user_factory, caplog
+    ):
+        """A failed user search leaves the account alone and is logged."""
+        jira_user_factory(id="stale-account")
+        mock_jira_client.jira.search_users.side_effect = self._jira_error({}, 500)
+
+        assert mock_jira_client.refresh_jira_user("stale-account") is None
+        assert JiraUser.objects.filter(id="stale-account").exists()
+        assert "Jira user search failed for stale-account" in caplog.text
+
+    def test_refresh_jira_user_does_not_take_another_users_account(
+        self, mock_jira_client, jira_user_factory
+    ):
+        """An account id already mapped to someone else is not reassigned."""
+        stale = jira_user_factory(id="stale-account")
+        other = jira_user_factory(id="taken-account")
+        mock_jira_client.jira.search_users.return_value = [
+            Mock(raw={"accountId": "taken-account", "emailAddress": stale.user.email})
+        ]
+
+        assert mock_jira_client.refresh_jira_user("stale-account") is None
+        assert JiraUser.objects.get(id="taken-account").user == other.user
+        assert JiraUser.objects.filter(id="stale-account").exists()
+
+    def test_refresh_jira_user_moves_assigned_issues(
+        self, mock_jira_client, jira_user_factory
+    ):
+        """Issues assigned to the stale account follow it to the new one."""
+        stale = jira_user_factory(id="stale-account")
+        reporter = jira_user_factory(id="reporter-account")
+        JiraIssue.objects.create(
+            id=778, key="OLD-2", summary="Old", description="",
+            reporter=reporter, assignee=stale,
+        )
+        mock_jira_client.jira.search_users.return_value = [
+            Mock(raw={"accountId": "new-account", "emailAddress": stale.user.email})
+        ]
+
+        refreshed = mock_jira_client.refresh_jira_user("stale-account")
+
+        assert refreshed is not None
+        assert refreshed.id == "new-account"
+        assert JiraIssue.objects.get(id=778).assignee_id == "new-account"
+
+    def test_get_issue_labels(self, mock_jira_client):
+        mock_jira_client.jira.issue.return_value.fields.labels = ["goldenList", "p5"]
+
+        assert mock_jira_client.get_issue_labels(42) == ["goldenList", "p5"]
+        mock_jira_client.jira.issue.assert_called_once_with("42", fields="labels")
 
     @staticmethod
     def _grant_create(client, *, allowed: bool) -> None:
