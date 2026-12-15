@@ -87,7 +87,31 @@ See [django-oauth2-codeflow](https://gitlab.com/systra/qeto/lib/django-oauth2-au
 
 ## Confluence integration
 
-`ENABLE_CONFLUENCE`
+- [`ENABLE_CONFLUENCE`][firefighter.firefighter.settings.components.confluence.ENABLE_CONFLUENCE]: default: `False`. Installs the Confluence app. Each feature of the app then has its own switch:
+    - [`ENABLE_CONFLUENCE_POSTMORTEM`][firefighter.firefighter.settings.components.confluence.ENABLE_CONFLUENCE_POSTMORTEM]: create post-mortems on Confluence, and require one to close a P1/P2 incident in production.
+    - [`ENABLE_CONFLUENCE_RUNBOOKS`][firefighter.firefighter.settings.components.confluence.ENABLE_CONFLUENCE_RUNBOOKS]: serve the runbooks page and API, and sync runbooks from Confluence.
+
+    Both feature switches default to the value of `ENABLE_CONFLUENCE`, so enabling the app alone enables both features. With `ENABLE_CONFLUENCE=False`, both are always `False`, even when set to `True`.
+
+!!! note
+    Confluence post-mortems that already exist stay visible (Slack messages, incident page, API) as long as the app is installed, even with `ENABLE_CONFLUENCE_POSTMORTEM=False`. To keep runbooks while post-mortems are written on Jira, set `ENABLE_CONFLUENCE=True`, `ENABLE_CONFLUENCE_POSTMORTEM=False` and `ENABLE_JIRA_POSTMORTEM=True`.
+
+### Connection settings (required with `ENABLE_CONFLUENCE`)
+
+- [`CONFLUENCE_URL`][firefighter.firefighter.settings.components.confluence.CONFLUENCE_URL]
+- [`CONFLUENCE_USERNAME`][firefighter.firefighter.settings.components.confluence.CONFLUENCE_USERNAME]
+- [`CONFLUENCE_API_KEY`][firefighter.firefighter.settings.components.confluence.CONFLUENCE_API_KEY]
+- [`CONFLUENCE_MOCK_CREATE_POSTMORTEM`][firefighter.firefighter.settings.components.confluence.CONFLUENCE_MOCK_CREATE_POSTMORTEM]: default: `False`
+
+### Post-mortem settings (required with `ENABLE_CONFLUENCE_POSTMORTEM`)
+
+- [`CONFLUENCE_POSTMORTEM_TEMPLATE_PAGE_ID`][firefighter.firefighter.settings.components.confluence.CONFLUENCE_POSTMORTEM_TEMPLATE_PAGE_ID]
+- [`CONFLUENCE_POSTMORTEM_FOLDER_ID`][firefighter.firefighter.settings.components.confluence.CONFLUENCE_POSTMORTEM_FOLDER_ID]
+- [`CONFLUENCE_POSTMORTEM_SPACE`][firefighter.firefighter.settings.components.confluence.CONFLUENCE_POSTMORTEM_SPACE]
+
+### Runbook settings (required with `ENABLE_CONFLUENCE_RUNBOOKS`)
+
+- [`CONFLUENCE_RUNBOOKS_FOLDER_ID`][firefighter.firefighter.settings.components.confluence.CONFLUENCE_RUNBOOKS_FOLDER_ID]
 
 
 ## Pagerduty integration

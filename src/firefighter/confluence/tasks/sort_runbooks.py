@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from celery import shared_task
+from django.conf import settings
 
 from firefighter.confluence.service import confluence_service
 from firefighter.confluence.utils import (
@@ -21,10 +22,13 @@ def sort_runbooks(*, dry_run: bool = False) -> None:
     Args:
         dry_run (bool, optional): Should actions be performed? If True, Confluence will be accessed in read-only mode. Defaults to False.
     """
+    if not getattr(settings, "ENABLE_CONFLUENCE_RUNBOOKS", False):
+        logger.info("Confluence runbooks are disabled, skipping runbooks sort.")
+        return
     logger.info(f"Running in {'dry run' if dry_run else 'real'} mode")
 
     # 1. Get top level pages
-    folders = _get_top_level_pages(confluence_service.RUNBOOKS_FOLDER_ID)
+    folders = _get_top_level_pages(confluence_service.runbooks_folder_id)
 
     # 2. Sort runbooks in each folder
     sort_runbooks_in_folders(folders, dry_run=dry_run)
