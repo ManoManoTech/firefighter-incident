@@ -13,6 +13,7 @@ from jira.exceptions import JIRAError
 from firefighter.incidents.factories import UserFactory
 from firefighter.incidents.models.user import User
 from firefighter.jira_app.client import (
+    JiraAPIError,
     JiraClient,
     JiraUserDatabaseError,
     JiraUserNotFoundError,
@@ -574,3 +575,38 @@ class TestAssignIssue:
         mock_jira_api.assign_issue.side_effect = JIRAError(text="no permission")
 
         assert jira_client.assign_issue("INC-1", "acc-1") is False
+
+
+class TestTransitionIssueByName:
+    @staticmethod
+    def test_applies_the_named_transition(
+        jira_client: JiraClient, mock_jira_api: Mock
+    ) -> None:
+        mock_jira_api.transitions.return_value = [{"name": "Reject", "id": "71"}]
+
+        jira_client.transition_issue_by_name(
+            42, "Reject", fields={"reason": "dup"}, comment="Duplicate"
+        )
+
+        mock_jira_api.transition_issue.assert_called_once_with(
+            issue="42", transition="71", fields={"reason": "dup"}, comment="Duplicate"
+        )
+
+    @staticmethod
+    def test_unavailable_transition_is_refused(
+        jira_client: JiraClient, mock_jira_api: Mock
+    ) -> None:
+        mock_jira_api.transitions.return_value = [{"name": "Close", "id": "2"}]
+
+        with pytest.raises(ValueError, match="'Reject' is not available"):
+            jira_client.transition_issue_by_name(42, "Reject")
+        mock_jira_api.transition_issue.assert_not_called()
+
+
+def test_create_postmortem_issue_wraps_jira_errors(
+    jira_client: JiraClient, mock_jira_api: Mock
+) -> None:
+    mock_jira_api.create_issue.side_effect = JIRAError(status_code=400, text="Bad field")
+
+    with pytest.raises(JiraAPIError, match="400 Bad field"):
+        jira_client.create_postmortem_issue("PM", "Post-mortem", {"summary": "PM"})

@@ -13,7 +13,7 @@ from jira import JIRA, exceptions
 from jira import User as JiraAPIUser
 
 from firefighter.incidents.models.user import User
-from firefighter.jira_app.models import JiraUser
+from firefighter.jira_app.models import JiraIssue, JiraUser
 from firefighter.jira_app.types import (
     Status,
     StatusTransitionInfo,
@@ -268,6 +268,74 @@ class JiraClient:
         return JiraUser.objects.update_or_create(
             id=jira_user.raw.get("accountId"), defaults={"user": user}
         )[0]
+
+    def refresh_jira_user(self, jira_account_id: str) -> JiraUser | None:
+        """Re-resolve a cached Jira account id that Jira no longer accepts.
+
+        A cached `JiraUser` is never revalidated, so when a person's Atlassian account
+        is recreated or migrated, Jira refuses the old account id. Look the person up
+        again by email: if Jira knows them under a new account id, move the cached
+        `JiraUser`, and the issues pointing at it, to that id.
+
+        Args:
+            jira_account_id (str): the account id Jira refused
+
+        Returns:
+            JiraUser | None: the refreshed Jira user, or None when the account id is not
+                cached, the user search fails, or Jira does not give exactly one other
+                active Atlassian account with the person's email.
+        """
+        jira_user = (
+            JiraUser.objects.select_related("user").filter(id=jira_account_id).first()
+        )
+        if jira_user is None:
+            return None
+        email = jira_user.user.email
+        if not email:
+            return None
+        # The old account usually still exists, deactivated, with the same email:
+        # keep only the other active Atlassian account of this exact email.
+        try:
+            hits = self.jira.search_users(query=email)
+        except exceptions.JIRAError:
+            logger.exception("Jira user search failed for %s", jira_account_id)
+            return None
+        candidates = {
+            hit.raw.get("accountId")
+            for hit in hits
+            if self._is_same_active_person(hit.raw, email)
+        } - {None, "", jira_account_id}
+        if len(candidates) != 1:
+            return None
+        new_account_id = candidates.pop()
+        if JiraUser.objects.filter(id=new_account_id).exists():
+            # Already mapped to another user: not ours to reassign.
+            return None
+        # The foreign keys to JiraUser are deferred: the primary key and its
+        # references can change in the same transaction.
+        with db.transaction.atomic():
+            JiraUser.objects.filter(id=jira_account_id).update(id=new_account_id)
+            JiraIssue.objects.filter(reporter_id=jira_account_id).update(
+                reporter_id=new_account_id
+            )
+            JiraIssue.objects.filter(assignee_id=jira_account_id).update(
+                assignee_id=new_account_id
+            )
+        return JiraUser.objects.get(id=new_account_id)
+
+    @staticmethod
+    def _is_same_active_person(raw: dict[str, Any], email: str) -> bool:
+        """Whether a Jira user search hit is the active Atlassian account of `email`.
+
+        The user search is fuzzy, and a service desk customer account can share the
+        email: only an exact email match on an active Atlassian account is trusted.
+        """
+        found_email = (raw.get("emailAddress") or "").lower()
+        return (
+            found_email == email.lower()
+            and raw.get("active", True) is not False
+            and raw.get("accountType", "atlassian") == "atlassian"
+        )
 
     def get_jira_user_from_jira_id(self, jira_account_id: str) -> JiraUser:
         """Look for a Jira User in DB, if not found, fetch it from Jira API.
