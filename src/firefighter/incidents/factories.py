@@ -33,23 +33,27 @@ class GroupFactory(DjangoModelFactory[Group]):
     class Meta:
         model = Group
 
-    name = Faker("text", max_nb_chars=20)  # type: ignore[no-untyped-call]
+    # `name` and `order` are unique: a random draw would sometimes repeat within a
+    # test. Sequences start well above the rows the migrations create.
+    name = Sequence(lambda n: f"Group {n}")  # type: ignore[no-untyped-call]
     description = Faker("text", max_nb_chars=50)  # type: ignore[no-untyped-call]
-    order = FuzzyInteger(100, 1000)  # type: ignore[no-untyped-call]
+    order = Sequence(lambda n: 10_000 + n)  # type: ignore[no-untyped-call]
 
 
 class PriorityFactory(DjangoModelFactory[Priority]):
     """Factory for creating Priority instances in tests.
 
-    Creates Priority objects with random values. Use specific values in tests
-    when testing priority-specific behavior (e.g., P1-P5 JIRA mapping).
+    Creates Priority objects with unique values, above the P1-P5 rows the
+    migrations create. Use specific values in tests when testing
+    priority-specific behavior (e.g., P1-P5 JIRA mapping).
     """
     class Meta:
         model = Priority
 
-    name = Faker("text", max_nb_chars=20)  # type: ignore[no-untyped-call]
-    value = FuzzyInteger(0, 100)  # type: ignore[no-untyped-call]
-    order = FuzzyInteger(100, 1000)  # type: ignore[no-untyped-call]
+    # `name`, `value` and `order` are unique: see GroupFactory.
+    name = Sequence(lambda n: f"Priority {n}")  # type: ignore[no-untyped-call]
+    value = Sequence(lambda n: 10_000 + n)  # type: ignore[no-untyped-call]
+    order = Sequence(lambda n: 10_000 + n)  # type: ignore[no-untyped-call]
 
 
 # Legacy alias - will be removed when Severity model is removed
