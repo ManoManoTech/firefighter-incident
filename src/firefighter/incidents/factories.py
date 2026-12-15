@@ -88,8 +88,18 @@ class IncidentFactory(DjangoModelFactory[Incident]):
             tzinfo=timezone.get_current_timezone(),
         )
     )  # type: ignore[no-untyped-call]
-    incident_category = Iterator(IncidentCategory.objects.all())  # type: ignore[no-untyped-call]
-    priority = Iterator(Priority.objects.all())  # type: ignore[no-untyped-call]
-    environment = Iterator(Environment.objects.all())  # type: ignore[no-untyped-call]
+    # `Iterator` evaluates its queryset once and hands the same Python objects out
+    # again on every cycle: a test that changes one in memory (a too-long name, say)
+    # would leak it into whichever test draws it next. Reload each row instead.
+    incident_category = Iterator(
+        IncidentCategory.objects.all(),
+        getter=lambda row: IncidentCategory.objects.get(pk=row.pk),
+    )  # type: ignore[no-untyped-call]
+    priority = Iterator(
+        Priority.objects.all(), getter=lambda row: Priority.objects.get(pk=row.pk)
+    )  # type: ignore[no-untyped-call]
+    environment = Iterator(
+        Environment.objects.all(), getter=lambda row: Environment.objects.get(pk=row.pk)
+    )  # type: ignore[no-untyped-call]
 
     created_by = SubFactory(UserFactory)  # type: ignore[no-untyped-call]
