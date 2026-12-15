@@ -5,6 +5,7 @@ import re
 from typing import TYPE_CHECKING, cast
 
 from celery import shared_task
+from django.conf import settings
 from django.db.utils import IntegrityError
 
 from firefighter.confluence.models import Runbook
@@ -34,9 +35,12 @@ ALLOWED_TYPES = {
 
 @shared_task(name="confluence.sync_runbooks")
 def sync_runbooks() -> None:
+    if not getattr(settings, "ENABLE_CONFLUENCE_RUNBOOKS", False):
+        logger.info("Confluence runbooks are disabled, skipping runbooks sync.")
+        return
     all_fetched_ids: set[ConfluencePageId] = set()
     folders = confluence_service.get_page_children_pages(
-        confluence_service.RUNBOOKS_FOLDER_ID
+        confluence_service.runbooks_folder_id
     )
 
     for folder in folders:

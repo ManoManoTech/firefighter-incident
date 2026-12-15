@@ -137,6 +137,7 @@ class TestConfluencePostmortemLinks:
 
     def test_close_modal_asks_to_fill_the_postmortem(self, settings) -> None:
         settings.ENABLE_CONFLUENCE = True
+        settings.ENABLE_CONFLUENCE_POSTMORTEM = True
         incident = IncidentFactory.create(_status=IncidentStatus.MITIGATED)
 
         with patch.object(
@@ -148,6 +149,28 @@ class TestConfluencePostmortemLinks:
             view = CloseModal().build_modal_fn(body={}, incident=incident)
 
         assert CONFLUENCE_PM.page_edit_url in str(view.to_dict())
+
+    def test_close_modal_points_to_jira_when_confluence_postmortems_are_off(
+        self, settings
+    ) -> None:
+        """Confluence kept for runbooks only: an old Confluence post-mortem is not asked for."""
+        settings.ENABLE_CONFLUENCE = True
+        settings.ENABLE_CONFLUENCE_POSTMORTEM = False
+        settings.ENABLE_JIRA_POSTMORTEM = True
+        incident = IncidentFactory.create(_status=IncidentStatus.MITIGATED)
+
+        with patch.object(
+            Incident,
+            "can_be_closed",
+            new_callable=PropertyMock,
+            return_value=(False, [("STATUS_NOT_POST_MORTEM", "Not in post-mortem")]),
+        ):
+            view = str(CloseModal().build_modal_fn(body={}, incident=incident).to_dict())
+
+        assert "fill the post-mortem on Confluence" not in view
+        assert "Fill the post-mortem on Confluence" not in view
+        assert CONFLUENCE_PM.page_edit_url not in view
+        assert "ensure the Jira post-mortem is *Ready*" in view
 
     def test_postmortem_modal_links_the_postmortem(self) -> None:
         incident = SimpleNamespace(
