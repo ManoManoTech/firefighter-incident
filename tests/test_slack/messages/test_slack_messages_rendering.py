@@ -126,17 +126,25 @@ class TestPostMortemReminder:
 class TestFixedNextActions:
     @staticmethod
     @pytest.mark.parametrize(
-        ("confluence", "jira", "expected"),
+        ("confluence_app", "confluence_pm_flag", "jira", "expected"),
         [
-            (True, True, " on Confluence or Jira."),
-            (True, False, " on Confluence."),
-            (False, True, " on Jira."),
+            (True, True, True, " on Confluence or Jira."),
+            (True, True, False, " on Confluence."),
+            (False, False, True, " on Jira."),
+            # Confluence kept for runbooks only: post-mortems are on Jira.
+            (True, False, True, " on Jira."),
         ],
     )
     def test_postmortem_hint_names_the_enabled_services(
-        settings: SettingsWrapper, *, confluence: bool, jira: bool, expected: str
+        settings: SettingsWrapper,
+        *,
+        confluence_app: bool,
+        confluence_pm_flag: bool,
+        jira: bool,
+        expected: str,
     ) -> None:
-        settings.ENABLE_CONFLUENCE = confluence
+        settings.ENABLE_CONFLUENCE = confluence_app
+        settings.ENABLE_CONFLUENCE_POSTMORTEM = confluence_pm_flag
         settings.ENABLE_JIRA_POSTMORTEM = jira
         incident = _incident_with_channel(_status=IncidentStatus.MITIGATED)
 

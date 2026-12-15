@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from django.apps import apps
+from django.conf import settings
 from django.test import TestCase
 
 from firefighter.incidents.enums import IncidentStatus
@@ -50,9 +50,9 @@ class TestUpdateStatusWorkflow(TestCase):
             _status=IncidentStatus.MITIGATED,
         )
 
-        # Note: incident.needs_postmortem also requires firefighter.confluence to be installed
-        # For testing, we'll check the underlying conditions directly
-        if apps.is_installed("firefighter.confluence"):
+        # Note: incident.needs_postmortem also requires post-mortems to be enabled
+        # (on Confluence or on Jira). For testing, we'll check the underlying conditions directly
+        if getattr(settings, "ENABLE_CONFLUENCE_POSTMORTEM", False):
             assert incident.needs_postmortem, "Incident should need postmortem (P1/P2 + PRD)"
 
         # Create form with the incident
