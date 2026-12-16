@@ -9,10 +9,12 @@ loaded them.
 from __future__ import annotations
 
 import re
+import warnings
 from typing import TYPE_CHECKING
 
 import pytest
 from django.apps import apps
+from django.core.paginator import UnorderedObjectListWarning
 from django.urls import reverse
 
 from firefighter.confluence.models import Runbook
@@ -90,18 +92,44 @@ def test_runbook_list_renders(
         pytest.skip("The runbook page only exists when Confluence is installed.")
     settings.ENABLE_CONFLUENCE_RUNBOOKS = True
     # An empty table has no header, so no sort link.
-    Runbook.objects.create(
-        name="ms.orders [RUNBOOK]",
-        title="ms.orders",
-        service_name="orders",
-        service_type="ms",
-        page_id=1,
-        page_url="https://example.com/runbook",
-        page_edit_url="https://example.com/runbook/edit",
-    )
+    _create_runbook("orders", page_id=1)
     client.force_login(admin_user)
 
     response = client.get(reverse("confluence:runbook_list"))
 
     assert response.status_code == 200
     assert re.search(r'href="\?sort=', response.content.decode())
+
+
+@pytest.mark.django_db
+def test_runbook_list_is_ordered_by_name(
+    client: Client, admin_user: User, settings: SettingsWrapper
+) -> None:
+    """Pagination needs a stable order: without one, rows can repeat or vanish between pages."""
+    if not apps.is_installed("firefighter.confluence"):
+        pytest.skip("The runbook page only exists when Confluence is installed.")
+    settings.ENABLE_CONFLUENCE_RUNBOOKS = True
+    _create_runbook("payments", page_id=1)
+    _create_runbook("orders", page_id=2)
+    client.force_login(admin_user)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        response = client.get(reverse("confluence:runbook_list"))
+
+    assert response.status_code == 200
+    assert not [w for w in caught if issubclass(w.category, UnorderedObjectListWarning)]
+    html = response.content.decode()
+    assert html.index("ms.orders [RUNBOOK]") < html.index("ms.payments [RUNBOOK]")
+
+
+def _create_runbook(service_name: str, page_id: int) -> Runbook:
+    return Runbook.objects.create(
+        name=f"ms.{service_name} [RUNBOOK]",
+        title=f"ms.{service_name}",
+        service_name=service_name,
+        service_type="ms",
+        page_id=page_id,
+        page_url=f"https://example.com/runbook/{page_id}",
+        page_edit_url=f"https://example.com/runbook/{page_id}/edit",
+    )
