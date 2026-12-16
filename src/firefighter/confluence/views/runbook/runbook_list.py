@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 
 class RunbooksViewList(SingleTableMixin, FilterView):
     model = Runbook
-    queryset = Runbook.objects.all()
+    # Paginating needs a stable order, else rows can repeat or vanish between pages.
+    queryset = Runbook.objects.order_by("name", "id")
     context_object_name = "runbooks"
 
     filterset_class = RunbookFilterSet
