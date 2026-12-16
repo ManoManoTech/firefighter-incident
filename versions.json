@@ -80,11 +80,16 @@
     "aliases": []
   },
   {
-    "version": "v0.0.83",
-    "title": "v0.0.83",
+    "version": "v0.0.84",
+    "title": "v0.0.84",
     "aliases": [
       "latest"
     ]
+  },
+  {
+    "version": "v0.0.83",
+    "title": "v0.0.83",
+    "aliases": []
   },
   {
     "version": "v0.0.81",
