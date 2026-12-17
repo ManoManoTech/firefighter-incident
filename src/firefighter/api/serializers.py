@@ -413,3 +413,6 @@ class IncidentSerializer(TaggitSerializer, serializers.ModelSerializer[Incident]
             "partner",
             "closure_reason",
         ]
+        # The route that creates incidents is public: the caller does not choose to leave
+        # an incident out of the statistics
+        read_only_fields = ["ignore"]

@@ -13,16 +13,24 @@ in the tests of the route, and tested on their own at the end.
 
 from __future__ import annotations
 
+import re
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
 from django.contrib.auth.models import Permission
+from django.core.cache import cache
+from jira.exceptions import JIRAError
+from requests.exceptions import ConnectionError as RequestsConnectionError
 from rest_framework.test import APIClient
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from firefighter.api.incident_declaration import (
     DESCRIPTION_MAX_LENGTH,
     TITLE_MAX_LENGTH,
+    not_applicable_impacts,
     open_channel_and_ticket,
 )
 from firefighter.api.tasks import open_incident_channel_and_ticket
@@ -38,6 +46,13 @@ from firefighter.incidents.models import (
 from firefighter.incidents.models.impact import ImpactType, LevelChoices
 from firefighter.incidents.models.user import User
 from firefighter.jira_app.models import JiraUser
+from firefighter.raid.client import client as raid_jira_client
+from firefighter.raid.incident_ticket import (
+    UNKNOWN_OUTCOME_WAIT,
+    create_jira_ticket_for_incident,
+    creation_mark_key,
+    incident_issue_label,
+)
 from firefighter.raid.models import JiraTicket
 from firefighter.slack.factories import IncidentChannelFactory, SlackUserFactory
 from firefighter.slack.models.user import SlackUser
@@ -222,6 +237,75 @@ class TestDeclareThroughTheRoute:
 
     @pytest.mark.usefixtures("follow_up")
     @staticmethod
+    def test_the_caller_cannot_set_ignore(
+        api: APIClient,
+        category: IncidentCategory,
+    ) -> None:
+        """`ignore` leaves an incident out of the metrics: not for a public route to decide."""
+        response = api.post(URL, _body(category, ignore=True), format="json")
+
+        assert response.status_code == 201, response.content
+        assert Incident.objects.get(id=response.json()["id"]).ignore is False
+        # Still read
+        assert response.json()["ignore"] is False
+
+    @pytest.mark.usefixtures("follow_up")
+    @staticmethod
+    def test_stores_the_environment_and_the_platform_as_the_form_does(
+        api: APIClient,
+        category: IncidentCategory,
+    ) -> None:
+        """The post-mortem ticket reads them from the incident, as for a Slack declaration."""
+        environment = Environment.objects.exclude(default=True).first()
+        assert environment is not None
+
+        response = api.post(
+            URL, _body(category, environment=environment.value), format="json"
+        )
+
+        assert response.status_code == 201, response.content
+        incident = Incident.objects.get(id=response.json()["id"])
+        assert incident.custom_fields == {
+            "environments": [environment.value],
+            "platforms": ["platform-All"],
+        }
+
+    @pytest.mark.usefixtures("follow_up")
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("field", "sent", "stored"),
+        [
+            ("title", "Checkout <!channel> is down", "Checkout !channel is down"),
+            ("title", "Paging <!here> now", "Paging !here now"),
+            ("description", "Ask <!everyone>", "Ask !everyone"),
+            ("description", "Ask <!subteam^S123|@team>", "Ask !subteam^S123|@team"),
+            ("description", "Ask <@U123ABC> in <#C123|ops>", "Ask @U123ABC in #C123|ops"),
+            ("title", "Nested <<!channel>> mention", "Nested !channel mention"),
+            ("description", "Nested <<<@U1>>>", "Nested @U1"),
+            ("description", "Unclosed <!channel", "Unclosed !channel"),
+            ("description", "a < b and c > d, <https://example.com|link>", "a < b and c > d, <https://example.com|link>"),
+        ],
+    )
+    def test_slack_mentions_are_neutralised(
+        api: APIClient,
+        category: IncidentCategory,
+        field: str,
+        sent: str,
+        stored: str,
+    ) -> None:
+        """The text is posted to Slack: a caller must not notify a channel or a team with it."""
+        for on_invalid in ("reject", "replace"):
+            response = api.post(
+                URL, _body(category, on_invalid=on_invalid, **{field: sent}), format="json"
+            )
+
+            assert response.status_code == 201, response.content
+            assert getattr(Incident.objects.get(id=response.json()["id"]), field) == stored
+            # Not something the caller has to fix
+            assert response.json()["replaced"] == []
+
+    @pytest.mark.usefixtures("follow_up")
+    @staticmethod
     def test_environment_alias(
         api: APIClient,
         category: IncidentCategory,
@@ -265,6 +349,9 @@ class TestRejectByDefault:
             ({"environment": None}, "environment_id"),
             ({"incident_category_id": UNKNOWN_ID}, "incident_category_id"),
             ({"incident_category_id": "not-an-id"}, "incident_category_id"),
+            # Too many digits for `int()`, which raises past 4300 of them
+            ({"priority": "P" + "9" * 5000}, "priority"),
+            ({"priority": "9" * 20}, "priority"),
             ({"title": ""}, "title"),
             ({"title": "x" * (TITLE_MAX_LENGTH + 1)}, "title"),
             ({"on_invalid": "ignore"}, "on_invalid"),
@@ -323,6 +410,30 @@ class TestRejectByDefault:
         assert "monitor-42" in caplog.text
         assert "priority" in caplog.text
 
+    @staticmethod
+    @pytest.mark.parametrize("field", ["priority", "priority_id"])
+    def test_a_priority_closed_to_new_incidents_is_rejected(
+        api: APIClient,
+        category: IncidentCategory,
+        follow_up: MagicMock,
+        field: str,
+    ) -> None:
+        """The declaration forms do not offer it: the route does not accept it either."""
+        closed = Priority.objects.exclude(default=True).first()
+        assert closed is not None
+        closed.enabled_create = False
+        closed.save()
+        body = _body(category)
+        del body["priority"]
+        body[field] = f"P{closed.value}" if field == "priority" else str(closed.id)
+
+        response = api.post(URL, body, format="json")
+
+        assert response.status_code == 400, response.content
+        assert response.json()["errors"][0]["attr"] == field
+        assert "closed to new incidents" in str(response.json())
+        follow_up.delay.assert_not_called()
+
 
 @pytest.mark.django_db
 class TestReplaceOnRequest:
@@ -364,7 +475,9 @@ class TestReplaceOnRequest:
         ("overrides", "replaced"),
         [
             ({"priority": "P9"}, ["priority"]),
+            ({"priority": "P" + "9" * 5000}, ["priority"]),
             ({"priority_id": UNKNOWN_ID, "priority": None}, ["priority"]),
+            ({"priority_id": UNKNOWN_ID, "priority": "P9"}, ["priority"]),
             ({"environment": "nowhere"}, ["environment"]),
             ({"incident_category_id": UNKNOWN_ID}, ["incident_category"]),
             ({"incident_category_id": "not-an-id"}, ["incident_category"]),
@@ -399,6 +512,42 @@ class TestReplaceOnRequest:
         assert response.status_code == 201, response.content
         incident = Incident.objects.get(id=response.json()["id"])
         assert incident.incident_category == default_category
+
+    @pytest.mark.usefixtures("follow_up", "default_category")
+    @staticmethod
+    @pytest.mark.parametrize("field", ["priority", "priority_id"])
+    def test_a_priority_closed_to_new_incidents_is_replaced(
+        api: APIClient,
+        category: IncidentCategory,
+        field: str,
+    ) -> None:
+        closed = Priority.objects.exclude(default=True).first()
+        assert closed is not None
+        closed.enabled_create = False
+        closed.save()
+        body = _body(category, on_invalid="replace")
+        del body["priority"]
+        body[field] = f"P{closed.value}" if field == "priority" else str(closed.id)
+
+        response = api.post(URL, body, format="json")
+
+        assert response.status_code == 201, response.content
+        incident = Incident.objects.get(id=response.json()["id"])
+        assert incident.priority == Priority.objects.get(default=True)
+        assert response.json()["replaced"] == ["priority"]
+
+    @pytest.mark.usefixtures("follow_up", "default_category")
+    @staticmethod
+    def test_a_default_priority_closed_to_new_incidents_is_not_used(
+        api: APIClient,
+        category: IncidentCategory,
+    ) -> None:
+        Priority.objects.filter(default=True).update(enabled_create=False)
+
+        response = api.post(URL, _body(category, on_invalid="replace", priority="P9"), format="json")
+
+        assert response.status_code == 400, response.content
+        assert response.json()["errors"][0]["attr"] == "priority_id"
 
     @pytest.mark.usefixtures("follow_up", "default_category")
     @staticmethod
@@ -610,6 +759,8 @@ class TestOpenChannelAndTicket:
             "environments": [incident.environment.value],
             "platforms": ["platform-All"],
         }
+        # The step is retried: it must not create a second Jira issue
+        assert jira_step.call_args.kwargs == {"retried": True}
 
     def test_p4_gets_a_ticket_and_no_channel(
         self, channel_signal: MagicMock, jira_step: MagicMock
@@ -740,6 +891,46 @@ class TestNoAlertIsLostForItsData:
         assert second.status_code == 200, second.content
         assert second.json()["id"] == incident.id
         follow_up.delay.assert_called_once()
+
+    @staticmethod
+    @pytest.mark.usefixtures("complete")
+    def test_a_long_dedup_key_cut_on_a_space_still_deduplicates(
+        api: APIClient, category: IncidentCategory, follow_up: MagicMock
+    ) -> None:
+        """Cut at 160 characters then stripped, here as when it is stored."""
+        long_key = "k" * 159 + " " + "tail" * 10
+        body = _body(category, on_invalid="replace", dedup_key=long_key)
+
+        first = api.post(URL, body, format="json")
+        second = api.post(URL, body, format="json")
+
+        assert first.status_code == 201, first.content
+        incident = Incident.objects.get(id=first.json()["id"])
+        assert incident.dedup_key == "k" * 159
+        # Found by the early lookup, not by the constraint on the insert
+        assert second.status_code == 200, second.content
+        assert second.json()["id"] == incident.id
+        follow_up.delay.assert_called_once()
+
+    @staticmethod
+    def test_the_early_lookup_finds_a_long_key_cut_on_a_space(
+        api: APIClient, category: IncidentCategory, mocker: MockerFixture
+    ) -> None:
+        existing = IncidentFactory.create(dedup_key="k" * 159, _status=IncidentStatus.OPEN)
+        mocker.patch("firefighter.api.views.incidents.needs_channel_or_ticket", return_value=False)
+        prepare = mocker.patch(
+            "firefighter.api.views.incidents.prepare_incident_payload"
+        )
+
+        response = api.post(
+            URL,
+            _body(category, on_invalid="replace", dedup_key="k" * 159 + " tail"),
+            format="json",
+        )
+
+        assert response.status_code == 200, response.content
+        assert response.json()["id"] == existing.id
+        prepare.assert_not_called()
 
     @staticmethod
     @pytest.mark.usefixtures("follow_up")
@@ -922,7 +1113,9 @@ class TestWhatReplaceModeRepairs:
         incident = Incident.objects.get(id=response.json()["id"])
         assert incident.priority.value == 1
         assert incident.environment == environment
-        assert response.json()["replaced"] == []
+        # The ids were not used: the caller is told, as for any value replaced
+        assert response.json()["replaced"] == ["priority_id", "environment_id"]
+        assert "priority id, environment id." in incident.description
 
 
 class TestEnvironmentAliasesSetting:
@@ -1073,7 +1266,7 @@ class TestTheTicketFollowsTheChannel:
         )
         step.had_a_channel = []
 
-        def create_ticket(incident: Incident, *args: Any) -> None:
+        def create_ticket(incident: Incident, *args: Any, **kwargs: Any) -> None:
             step.had_a_channel.append(hasattr(incident, "conversation"))
             JiraTicket.objects.create(
                 id=4242, key="INC-4242", incident=incident, reporter=reporter
@@ -1192,3 +1385,289 @@ class TestAPersonDeclaringThroughTheRoute:
         incident = Incident.objects.get(id=response.json()["id"])
         assert incident.commander is not None
         assert incident.commander.user == person
+
+
+class FakeJira:
+    """The Jira API, as `RaidJiraClient` calls it: it keeps the issues it creates.
+
+    Each `fail_*` makes the next call fail once: before the issue is created, after it is
+    created (the connection breaks before the answer), or while reading it back.
+    `search_lags` hides the issues from the search, as Jira's index may for a few seconds.
+    """
+
+    def __init__(self) -> None:
+        self.issues: dict[str, dict[str, Any]] = {}
+        self.posts = 0
+        self.fail_before_post: Exception | None = None
+        self.fail_after_post: Exception | None = None
+        self.fail_read_back: Exception | None = None
+        self.search_lags = False
+
+    def create_issue(self, *, prefetch: bool = True, **fields: Any) -> Any:
+        self.posts += 1
+        if self.fail_before_post is not None:
+            err, self.fail_before_post = self.fail_before_post, None
+            raise err
+        issue_id = 7000 + self.posts
+        key = f"INC-{issue_id}"
+        self.issues[key] = {
+            "id": str(issue_id),
+            "key": key,
+            "fields": {
+                "summary": fields["summary"],
+                "description": fields["description"],
+                "reporter": {"accountId": fields["reporter"]["id"]},
+                "issuetype": {"name": "Incident"},
+                "labels": fields["labels"],
+                "created": datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%S.000%z"),
+            },
+        }
+        if self.fail_after_post is not None:
+            err, self.fail_after_post = self.fail_after_post, None
+            raise err
+        if prefetch:
+            return self.issue(key)
+        return SimpleNamespace(key=key, raw={"id": str(issue_id), "key": key})
+
+    def issue(self, key: str) -> Any:
+        if self.fail_read_back is not None:
+            err, self.fail_read_back = self.fail_read_back, None
+            raise err
+        return SimpleNamespace(raw=self.issues[key])
+
+    def search_issues(self, jql: str, **_kwargs: Any) -> list[Any]:
+        if self.search_lags:
+            return []
+        match = re.search(r'labels = "([^"]+)"', jql)
+        assert match is not None
+        return [
+            SimpleNamespace(raw=raw)
+            for raw in self.issues.values()
+            if match.group(1) in raw["fields"]["labels"]
+        ]
+
+    def add_simple_link(self, **_kwargs: Any) -> None:
+        pass
+
+    def keys(self) -> list[str]:
+        return list(self.issues)
+
+
+def _connection_broken_after_sending() -> RequestsConnectionError:
+    return RequestsConnectionError("('Connection aborted.', RemoteDisconnected())")
+
+
+def _connection_refused() -> RequestsConnectionError:
+    return RequestsConnectionError(
+        MaxRetryError(None, "/rest/api/2/issue", reason=NewConnectionError(None, "refused"))
+    )
+
+
+@pytest.mark.django_db
+class TestOneJiraIssuePerIncident:
+    """The Jira step of an API incident is retried: one incident, one Jira issue."""
+
+    @pytest.fixture
+    def jira(self, mocker: MockerFixture, settings: SettingsWrapper) -> FakeJira:
+        settings.ENABLE_RAID = True
+        settings.ENABLE_SLACK = False
+        fake = FakeJira()
+        # Set where the cached property keeps it: reading `client.jira` would connect to Jira
+        mocker.patch.dict(raid_jira_client.__dict__, {"jira": fake})
+        reporter = JiraUser.objects.create(id="jira-reporter", user=UserFactory.create())
+        mocker.patch(
+            "firefighter.raid.service.get_jira_user_from_user", return_value=reporter
+        )
+        mocker.patch("firefighter.raid.forms.set_jira_ticket_watchers_raid")
+        mocker.patch("firefighter.raid.forms.alert_slack_new_jira_ticket")
+        return fake
+
+    @pytest.fixture
+    def incident(self) -> Incident:
+        return IncidentFactory.create(
+            priority=Priority.objects.get(value=4), created_by=UserFactory.create()
+        )
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            JIRAError(status_code=504, text="Gateway timeout"),
+            _connection_broken_after_sending(),
+        ],
+        ids=["error_answer", "broken_connection"],
+    )
+    def test_a_failing_read_back_does_not_create_a_second_issue(
+        jira: FakeJira, incident: Incident, failure: Exception
+    ) -> None:
+        jira.fail_read_back = failure
+
+        open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        assert jira.keys() == ["INC-7001"]
+        assert JiraTicket.objects.get(incident=incident).key == "INC-7001"
+
+    @staticmethod
+    def test_a_failing_save_does_not_create_a_second_issue(
+        jira: FakeJira, incident: Incident, mocker: MockerFixture
+    ) -> None:
+        save = JiraTicket.objects.create
+        calls: list[Any] = []
+
+        def fail_once(**kwargs: Any) -> JiraTicket:
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("the database is down")
+            return save(**kwargs)
+
+        mocker.patch.object(JiraTicket.objects, "create", side_effect=fail_once)
+
+        open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        assert jira.keys() == ["INC-7001"]
+        assert JiraTicket.objects.get(incident=incident).key == "INC-7001"
+
+    @staticmethod
+    def test_an_issue_the_cache_forgot_is_found_by_its_label(
+        jira: FakeJira, incident: Incident
+    ) -> None:
+        jira.fail_read_back = JIRAError(status_code=504, text="Gateway timeout")
+        open_channel_and_ticket(incident)
+        # The cache lost the attempt: a restart of the cache, or its timeout
+        cache.delete(creation_mark_key(incident))
+
+        open_channel_and_ticket(Incident.objects.get(pk=incident.pk))
+
+        assert jira.keys() == ["INC-7001"]
+        assert JiraTicket.objects.get(incident=incident).key == "INC-7001"
+        assert jira.issues["INC-7001"]["fields"]["labels"] == [
+            incident_issue_label(incident)
+        ]
+
+    @staticmethod
+    def test_an_attempt_of_unknown_outcome_blocks_the_next_ones_while_jira_may_not_show_it(
+        jira: FakeJira, incident: Incident, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        jira.fail_after_post = _connection_broken_after_sending()
+        jira.search_lags = True
+
+        with caplog.at_level("WARNING", logger="firefighter.api.incident_declaration"):
+            open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        # Created by the first attempt, never again by the three retries
+        assert jira.posts == 1
+        assert not JiraTicket.objects.filter(incident=incident).exists()
+        waits = [
+            record.levelname
+            for record in caplog.records
+            if "may have created it" in record.getMessage()
+        ]
+        assert waits == ["WARNING", "WARNING", "ERROR"]
+        assert incident_issue_label(incident) in caplog.text
+
+        # Once Jira's search shows it, a later run links it
+        jira.search_lags = False
+        open_channel_and_ticket(Incident.objects.get(pk=incident.pk))
+        assert jira.posts == 1
+        assert JiraTicket.objects.get(incident=incident).key == "INC-7001"
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            _connection_broken_after_sending(),
+            JIRAError(status_code=503, text="Service unavailable"),
+            # The answer has no key: python-jira raises with the status of a success
+            JIRAError(status_code=201, text="{}"),
+        ],
+        ids=["broken_connection", "server_error", "answer_without_key"],
+    )
+    def test_past_the_wait_an_issue_the_search_does_not_show_was_not_created(
+        jira: FakeJira, incident: Incident, mocker: MockerFixture, failure: Exception
+    ) -> None:
+        jira.fail_before_post = failure
+        open_channel_and_ticket(incident)
+        assert jira.keys() == []
+        # Within the wait, nothing is created
+        open_channel_and_ticket(Incident.objects.get(pk=incident.pk))
+        assert jira.keys() == []
+
+        later = mocker.patch("firefighter.raid.incident_ticket.time.time")
+        later.return_value = datetime.now(tz=UTC).timestamp() + UNKNOWN_OUTCOME_WAIT + 1
+        open_channel_and_ticket(Incident.objects.get(pk=incident.pk))
+
+        assert jira.keys() == ["INC-7002"]
+        assert JiraTicket.objects.get(incident=incident).key == "INC-7002"
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "failure",
+        [JIRAError(status_code=400, text="Field 'x' is required"), _connection_refused()],
+        ids=["refused_by_jira", "connection_refused"],
+    )
+    def test_an_attempt_that_created_nothing_does_not_block_the_next_one(
+        jira: FakeJira, incident: Incident, failure: Exception
+    ) -> None:
+        jira.fail_before_post = failure
+
+        open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        assert jira.posts == 2
+        assert jira.keys() == ["INC-7002"]
+        assert JiraTicket.objects.get(incident=incident).key == "INC-7002"
+
+    @staticmethod
+    def test_an_issue_of_another_incident_with_the_same_id_is_not_linked(
+        jira: FakeJira, incident: Incident
+    ) -> None:
+        """Another deployment sharing the Jira site, or an issue already linked."""
+        label = incident_issue_label(incident)
+        older = (incident.created_at - timedelta(days=30)).strftime(
+            "%Y-%m-%dT%H:%M:%S.000%z"
+        )
+        jira.issues["OLD-1"] = {
+            "id": "6001",
+            "key": "OLD-1",
+            "fields": {
+                "summary": "Another incident",
+                "description": "",
+                "reporter": {"accountId": "jira-reporter"},
+                "issuetype": {"name": "Incident"},
+                "labels": [label],
+                "created": older,
+            },
+        }
+        jira.issues["LINKED-1"] = {
+            **jira.issues["OLD-1"],
+            "id": "6002",
+            "key": "LINKED-1",
+            "fields": {
+                **jira.issues["OLD-1"]["fields"],
+                "created": datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%S.000%z"),
+            },
+        }
+        JiraTicket.objects.create(
+            id=6002,
+            key="LINKED-1",
+            incident=IncidentFactory.create(),
+            reporter=JiraUser.objects.get(id="jira-reporter"),
+        )
+
+        open_channel_and_ticket(incident)
+
+        assert jira.posts == 1
+        assert JiraTicket.objects.get(incident=incident).key == "INC-7001"
+
+    @staticmethod
+    def test_the_slack_declaration_is_unchanged(
+        jira: FakeJira, incident: Incident, mocker: MockerFixture
+    ) -> None:
+        """Run once, in the request: no label, no search."""
+        search = mocker.spy(jira, "search_issues")
+
+        create_jira_ticket_for_incident(
+            incident, incident.created_by, not_applicable_impacts(), {}
+        )
+
+        search.assert_not_called()
+        assert jira.issues["INC-7001"]["fields"]["labels"] == [""]

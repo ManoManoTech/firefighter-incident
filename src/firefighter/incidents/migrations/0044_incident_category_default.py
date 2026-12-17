@@ -13,7 +13,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="incidentcategory",
             name="default",
-            field=models.BooleanField(default=False, help_text="Is this the default incident category? It is given to an incident declared by a machine through the API with a missing or unknown category, when the caller asks for bad data to be replaced. At most one category can be the default: choose a general one, whose responders can take an incident nobody owns yet. Not preselected in the declaration forms."),
+            field=models.BooleanField(db_default=False, default=False, help_text="Is this the default incident category? It is given to an incident declared by a machine through the API with a missing or unknown category, when the caller asks for bad data to be replaced. At most one category can be the default: choose a general one, whose responders can take an incident nobody owns yet. Not preselected in the declaration forms."),
         ),
         migrations.AddConstraint(
             model_name="incidentcategory",

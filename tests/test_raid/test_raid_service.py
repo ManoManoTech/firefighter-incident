@@ -71,6 +71,22 @@ class TestGetJiraUserFromUser:
         assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
     @patch("firefighter.raid.service.jira_client")
+    def test_a_bot_gets_the_default_jira_user_without_a_lookup(
+        self, mock_jira_client, admin_user
+    ):
+        """Looked up by the start of its email, a bot could match a person and take their Jira account."""
+        admin_user.bot = True
+        admin_user.save()
+        mock_fallback_user = Mock()
+        mock_jira_client.get_jira_user_from_jira_id.return_value = mock_fallback_user
+
+        result = get_jira_user_from_user(admin_user)
+
+        mock_jira_client.get_jira_user_from_user.assert_not_called()
+        mock_jira_client.get_jira_user_from_jira_id.assert_called_once()
+        assert result == mock_fallback_user
+
+    @patch("firefighter.raid.service.jira_client")
     @patch("firefighter.raid.service.JiraUser")
     def test_get_jira_user_fallback_to_db(self, mock_jira_user_model, mock_jira_client, admin_user):
         """Test fallback to database when both API calls fail."""
