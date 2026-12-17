@@ -89,7 +89,7 @@ sync per window instead.
 FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES: int = max(
     0, config("FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES", cast=int, default=15)
 )
-"""An incident declared by a machine through the API has no Commander: FireFighter asks its responders to take the role, in the incident channel. This is the time between two such calls."""
+"""An incident of P1 to P3 without a Commander, such as one declared by a machine through the API, is called for: FireFighter asks its responders to take the role, in the incident channel. This is the time between two such calls."""
 FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES: int = max(
     0, config("FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES", cast=int, default=120)
 )

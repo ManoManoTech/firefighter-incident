@@ -23,6 +23,7 @@ from firefighter.incidents.models import Incident, IncidentCategory, Priority
 from firefighter.incidents.models.environment import Environment
 from firefighter.incidents.models.incident_membership import IncidentRole
 from firefighter.incidents.models.incident_role_type import IncidentRoleType
+from firefighter.incidents.signals import incident_updated
 from firefighter.slack.factories import (
     IncidentChannelFactory,
     MessageFactory,
@@ -160,16 +161,36 @@ class TestTheCallIsWired:
         assert call_for_a_commander in receivers
         assert incident_created_roles_dm in receivers
 
+    @staticmethod
+    def test_to_the_priority_changes() -> None:
+        """The update modals send `incident_updated` as `update_status`."""
+        receivers, _ = incident_updated._live_receivers("update_status")
+
+        assert incident_updated_call_for_a_commander_handler in receivers
+
 
 @pytest.mark.django_db
 class TestCallAgainWhenRaisedBackToACriticalPriority:
+    @pytest.fixture(autouse=True)
+    def _escalated_priorities(self, settings: SettingsWrapper) -> None:
+        settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY = 2
+
     @pytest.fixture
     def send(self, mocker: MockerFixture) -> MagicMock:
         return mocker.patch.object(IncidentChannel, "send_message_and_save")
 
     @staticmethod
-    def _raise_to_p2(incident: Incident, old_value: int) -> None:
-        incident.priority = Priority.objects.get(value=2)
+    def _incident(*, with_commander: bool = False, old_value: int) -> Incident:
+        incident = _declare(
+            UserFactory.create(), assign_roles_to_creator=with_commander
+        )
+        incident.priority = Priority.objects.get(value=old_value)
+        incident.save()
+        return incident
+
+    @staticmethod
+    def _change_priority(incident: Incident, old_value: int, new_value: int) -> None:
+        incident.priority = Priority.objects.get(value=new_value)
         incident.save()
         incident_updated_call_for_a_commander_handler(
             sender="update_status",
@@ -179,38 +200,85 @@ class TestCallAgainWhenRaisedBackToACriticalPriority:
             old_priority=Priority.objects.get(value=old_value),
         )
 
-    def test_calls_again(self, send: MagicMock) -> None:
-        incident = _declare(UserFactory.create(), assign_roles_to_creator=False)
+    @pytest.mark.parametrize(
+        ("old_value", "new_value"),
+        [
+            # Back to P1-P3 from P4 or P5: no call was ever made, or the last one is stale
+            (4, 3),
+            (4, 2),
+            (5, 1),
+            # A P3 raised to a priority that is escalated: its delays run from this new call
+            (3, 2),
+            (3, 1),
+        ],
+    )
+    def test_calls_again(self, send: MagicMock, old_value: int, new_value: int) -> None:
+        incident = self._incident(old_value=old_value)
         IncidentChannelFactory.create(incident=incident)
 
-        self._raise_to_p2(incident, old_value=4)
+        self._change_priority(incident, old_value, new_value)
 
+        # One call, even when the change crosses both lines, as from P4 to P1
         send.assert_called_once()
         assert isinstance(send.call_args.args[0], SlackMessageIncidentCommanderCall)
 
     def test_does_not_call_when_it_has_a_commander(self, send: MagicMock) -> None:
-        incident = _declare(UserFactory.create(), assign_roles_to_creator=True)
+        incident = self._incident(with_commander=True, old_value=4)
         IncidentChannelFactory.create(incident=incident)
 
-        self._raise_to_p2(incident, old_value=4)
+        self._change_priority(incident, 4, 2)
 
         send.assert_not_called()
 
-    def test_does_not_call_for_a_change_between_critical_priorities(
-        self, send: MagicMock
+    @pytest.mark.parametrize(
+        ("old_value", "new_value"),
+        [
+            # Within the priorities that are escalated: the delays already run
+            (2, 1),
+            # Lowered
+            (1, 3),
+            (2, 3),
+        ],
+    )
+    def test_does_not_call_for_other_changes(
+        self, send: MagicMock, old_value: int, new_value: int
     ) -> None:
-        incident = _declare(UserFactory.create(), assign_roles_to_creator=False)
+        incident = self._incident(old_value=old_value)
         IncidentChannelFactory.create(incident=incident)
 
-        self._raise_to_p2(incident, old_value=3)
+        self._change_priority(incident, old_value, new_value)
+
+        send.assert_not_called()
+
+    def test_the_priorities_that_are_escalated_are_a_setting(
+        self, send: MagicMock, settings: SettingsWrapper
+    ) -> None:
+        """With every priority escalated, a P3 raised to P1 already has its delays running."""
+        settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY = 3
+        incident = self._incident(old_value=3)
+        IncidentChannelFactory.create(incident=incident)
+
+        self._change_priority(incident, 3, 1)
+
+        send.assert_not_called()
+
+    def test_does_not_call_for_a_p4_whatever_the_setting(
+        self, send: MagicMock, settings: SettingsWrapper
+    ) -> None:
+        """A P4 needs no Commander, even when the setting is above 3. Its channel may remain."""
+        settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY = 4
+        incident = self._incident(old_value=5)
+        IncidentChannelFactory.create(incident=incident)
+
+        self._change_priority(incident, 5, 4)
 
         send.assert_not_called()
 
     def test_does_not_call_without_a_channel(self, send: MagicMock) -> None:
         """The channel is then about to open, and the call comes with it."""
-        incident = _declare(UserFactory.create(), assign_roles_to_creator=False)
+        incident = self._incident(old_value=4)
 
-        self._raise_to_p2(incident, old_value=4)
+        self._change_priority(incident, 4, 2)
 
         send.assert_not_called()
 
@@ -493,6 +561,61 @@ class TestCallForCommanderTask:
 
         # Neither escalated at once nor forgotten: reminded, as after a first call
         assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+    def _raise_p3_to_p1(self, incident: Incident, send: MagicMock) -> None:
+        """Raise the incident through the handler, and save the call it posts."""
+        incident.priority = Priority.objects.get(value=1)
+        incident.save()
+        incident_updated_call_for_a_commander_handler(
+            sender="update_status",
+            incident=incident,
+            incident_update=MagicMock(),
+            updated_fields=["priority_id"],
+            old_priority=Priority.objects.get(value=3),
+        )
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+        # The channel is mocked: save the call as posting it would
+        MessageFactory.create(
+            conversation=incident.conversation,
+            incident=incident,
+            ff_type=SlackMessageIncidentCommanderCall.id,
+            ts=timezone.now(),
+        )
+        send.reset_mock()
+
+    def test_a_p3_raised_to_p1_long_after_its_call_is_escalated_from_a_new_call(
+        self, send: MagicMock, mocker: MockerFixture
+    ) -> None:
+        """Called for as a P3 ten hours ago: past the lookback of a P1, it would be forgotten."""
+        incident = self._incident(called_minutes_ago=600, priority_value=3)
+
+        self._raise_p3_to_p1(incident, send)
+
+        now = timezone.now()
+        mock_now = mocker.patch.object(timezone, "now", return_value=now)
+        call_for_commander()
+        send.assert_not_called()
+
+        # Reminded, not escalated, before the 30 minutes of a P1
+        mock_now.return_value = now + timedelta(minutes=29)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+        send.reset_mock()
+        mock_now.return_value = now + timedelta(minutes=31)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
+
+    def test_a_p3_raised_to_p1_soon_after_its_call_is_not_escalated_at_once(
+        self, send: MagicMock
+    ) -> None:
+        """Called for as a P3 an hour ago: the 30 minutes of a P1 run from the new call."""
+        incident = self._incident(called_minutes_ago=60, priority_value=3)
+
+        self._raise_p3_to_p1(incident, send)
+        call_for_commander()
+
+        send.assert_not_called()
 
     def test_an_escalation_that_cannot_be_posted_does_not_page_again(
         self, send: MagicMock, mocker: MockerFixture, settings: SettingsWrapper

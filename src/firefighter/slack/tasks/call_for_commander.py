@@ -1,9 +1,10 @@
 """Celery task repeating, then escalating, the call for a Commander.
 
-An incident declared by a machine through the API has no Commander: its creator is a bot
-user, which holds no role (see ADR-0002). When its channel opens, FireFighter asks the invited
-responders to take the role (`call_for_a_commander`). This task takes it from there, for as long
-as nobody has:
+Any incident of P1 to P3 without a Commander is called for, however it was declared. The usual
+case is an incident declared by a machine through the API: its creator is a bot user, which
+holds no role (see ADR-0002). When the channel of such an incident opens, FireFighter asks the
+invited responders to take the role (`call_for_a_commander`). This task takes it from there,
+for as long as nobody has:
 
 - it makes the call itself when the one of the channel opening could not be posted;
 - it repeats the call every `FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES`, for
@@ -18,13 +19,14 @@ as nobody has:
   would ever ask for its Commander. These calls are only made during office hours: an
   incident that can wait does not fill its channel overnight.
 
-Everything is counted from the latest call: an incident lowered to P4 or P5, then raised again,
-is called for again and starts over.
+Everything is counted from the latest call. An incident lowered to P4 or P5, then raised again,
+is called for again and starts over. So is an incident raised from a priority that is not
+escalated to one that is, as a P3 raised to P1 or P2: its escalation delay runs from that new
+call (`incident_updated_call_for_a_commander_handler`).
 
 It stops as soon as someone takes the role, when the incident is mitigated or closed, or when
-it is lowered to P4 or P5, which need no Commander. Unlike
-the other reminders it runs at any hour for a P1 or a P2: an incident without an owner does
-not wait for the office to open.
+it is lowered to P4 or P5, which need no Commander. Unlike the other reminders it runs at any
+hour for a P1 or a P2: an incident without an owner does not wait for the office to open.
 """
 
 from __future__ import annotations
