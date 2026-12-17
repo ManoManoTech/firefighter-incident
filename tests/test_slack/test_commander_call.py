@@ -541,6 +541,34 @@ class TestCallForCommanderTask:
 
         send.assert_not_called()
 
+    def test_does_not_release_the_lock_of_a_later_run(
+        self, mocker: MockerFixture
+    ) -> None:
+        """A run that outlived its lock must not free the incident while a later run holds it."""
+        incident = self._incident(called_minutes_ago=16)
+        lock = f"commander_call:{incident.id}"
+
+        def slow_run(*_args: object) -> None:
+            # The lock expired during this run, and a later run took it
+            cache.set(lock, "a later run", timeout=60)
+
+        mocker.patch(
+            "firefighter.slack.tasks.call_for_commander._call_again",
+            side_effect=slow_run,
+        )
+
+        call_for_commander()
+
+        assert cache.get(lock) == "a later run"
+
+    @pytest.mark.usefixtures("send")
+    def test_releases_its_own_lock(self) -> None:
+        incident = self._incident(called_minutes_ago=16)
+
+        call_for_commander()
+
+        assert cache.get(f"commander_call:{incident.id}") is None
+
     def test_starts_over_from_the_call_of_an_incident_raised_again(
         self, send: MagicMock
     ) -> None:

@@ -32,6 +32,7 @@ hour for a P1 or a P2: an incident without an owner does not wait for the office
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -293,7 +294,8 @@ def call_for_commander() -> None:
             continue
         # Runs can overlap, when a worker restarts with runs waiting: one at a time per incident
         lock = f"commander_call:{incident.id}"
-        if not cache.add(lock, value=True, timeout=INCIDENT_LOCK_TIMEOUT):
+        token = uuid.uuid4().hex
+        if not cache.add(lock, value=token, timeout=INCIDENT_LOCK_TIMEOUT):
             continue
         try:
             _call_again(incident, now)
@@ -302,4 +304,7 @@ def call_for_commander() -> None:
                 f"Could not call for a Commander on incident #{incident.id}"
             )
         finally:
-            cache.delete(lock)
+            # A run that outlived its lock leaves alone the one of the run that took it since.
+            # Not atomic: the lock can still expire and be taken between the two calls.
+            if cache.get(lock) == token:
+                cache.delete(lock)
