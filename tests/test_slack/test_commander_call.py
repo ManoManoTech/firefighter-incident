@@ -637,6 +637,20 @@ class TestCallForCommanderTask:
         post.assert_called_once()
         assert self._errors(caplog) == []
 
+    def test_an_escalation_refused_by_slack_is_an_error_once(
+        self, send: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The channel then never says the incident was escalated: worth an alert, once per call."""
+        self._slack_refuses(send)
+        self._incident(called_minutes_ago=31, priority_value=1)
+
+        call_for_commander()
+        call_for_commander()
+
+        errors = self._errors(caplog)
+        assert len(errors) == 1
+        assert "escalated" in errors[0].getMessage().lower()
+
     def test_an_unexpected_failure_is_still_an_error(
         self, send: MagicMock, caplog: pytest.LogCaptureFixture
     ) -> None:

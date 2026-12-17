@@ -189,11 +189,18 @@ def _escalate(incident: Incident, called_at: datetime, waiting_for: timedelta) -
     ):
         return False
     oncall_notified = _notify_oncall(incident, called_at, waiting_for)
-    incident.conversation.send_message_and_save(
-        SlackMessageIncidentCommanderCallEscalation(
-            incident, waiting_for, oncall_notified=oncall_notified
+    try:
+        incident.conversation.send_message_and_save(
+            SlackMessageIncidentCommanderCallEscalation(
+                incident, waiting_for, oncall_notified=oncall_notified
+            )
         )
-    )
+    except SlackApiError:
+        # Unlike a call or a reminder, it is not attempted again: the channel will never say
+        # that the incident was escalated. Its mark keeps this error to one per call.
+        logger.exception(
+            f"Escalated incident #{incident.id} without a Commander, but could not say so in its channel (on-call notified: {oncall_notified})"
+        )
     logger.info(
         f"Escalated incident #{incident.id}, without a Commander for {waiting_for} (on-call notified: {oncall_notified})"
     )
@@ -357,7 +364,8 @@ def call_for_commander() -> None:
         try:
             _call_again(incident, now)
         except SlackApiError as e:
-            # Slack refusing a post, as in an archived channel, is no fault of FireFighter
+            # Slack refusing a call or a reminder, as in an archived channel, is no fault of
+            # FireFighter, and the post is attempted again at the next interval
             logger.warning(
                 f"Could not call for a Commander on incident #{incident.id}: Slack answered {e.response.get('error')}",
                 exc_info=True,
