@@ -169,6 +169,8 @@ class IncidentCategory(models.Model):
     escalate_to_oncall = models.BooleanField(
         "escalate to the on-call",
         default=True,
+        # Pods that predate the column, or a rollback, insert categories without it
+        db_default=True,
         help_text="Notify the on-call when an incident of this category is escalated because nobody took the Commander role. Disable for a category whose team has no on-call: the escalation is then a message in the incident channel only.",
     )
     channel_guidance = models.TextField(

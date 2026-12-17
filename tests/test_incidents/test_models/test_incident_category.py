@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from django.db import connection
 from django.utils import timezone
 
 from firefighter.incidents.factories import GroupFactory, IncidentCategoryFactory
@@ -163,3 +164,21 @@ class TestIncidentCategoryFilterSet:
         # Check that the mtbf annotation is present (will be None if no metrics)
         category_with_mtbf = result.get(id=category.id)
         assert hasattr(category_with_mtbf, "mtbf")
+
+
+@pytest.mark.django_db
+def test_escalate_to_oncall_has_a_database_default() -> None:
+    """A pod that predates the column, or a rollback, still inserts categories.
+
+    Its model does not know the column: the INSERT omits it, and only a default in the
+    database keeps that INSERT from failing on the NOT NULL constraint.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT column_default FROM information_schema.columns"
+            " WHERE table_schema = current_schema() AND table_name = %s AND column_name = %s",
+            [IncidentCategory._meta.db_table, "escalate_to_oncall"],
+        )
+        (column_default,) = cursor.fetchone()
+
+    assert column_default == "true"

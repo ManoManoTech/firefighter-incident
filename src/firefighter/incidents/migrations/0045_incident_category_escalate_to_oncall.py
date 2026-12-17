@@ -13,6 +13,7 @@ class Migration(migrations.Migration):
             model_name="incidentcategory",
             name="escalate_to_oncall",
             field=models.BooleanField(
+                db_default=True,
                 default=True,
                 help_text="Notify the on-call when an incident of this category is escalated because nobody took the Commander role. Disable for a category whose team has no on-call: the escalation is then a message in the incident channel only.",
                 verbose_name="escalate to the on-call",
