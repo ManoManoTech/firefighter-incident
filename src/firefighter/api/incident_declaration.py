@@ -92,19 +92,22 @@ def prepare_incident_payload(data: Mapping[str, Any]) -> tuple[dict[str, Any], l
     - `created_by_email` is dropped: the creator is the authenticated user.
 
     With `on_invalid: replace`, a priority, an environment or a category that is missing, empty
-    or unknown is replaced by the default of its kind, a title, a description or a `dedup_key`
-    that is too long is truncated, a missing description is replaced, a blank `dedup_key` is
-    dropped, and a line at the end of the description says what was replaced.
+    or unknown is replaced by the default of its kind (a priority or a category closed to new
+    incidents counts as unknown, and a default closed to them as none), a title, a description
+    or a `dedup_key` that is too long is truncated, a missing description is replaced, a blank
+    `dedup_key` is dropped, and a line at the end of the description says what was replaced.
 
-    Without it, a category closed to new incidents is refused, as in the declaration forms.
+    Without it, a priority or a category closed to new incidents is refused, as in the
+    declaration forms.
 
     Args:
         data: The body of the request.
 
     Raises:
         ValidationError: `on_invalid` is not one of its values, a `priority` or an `environment`
-            given by value is unknown (in `reject` mode), or the category cannot be used and
-            there is no default category (in `replace` mode).
+            given by value is unknown or a priority is closed to new incidents (in `reject`
+            mode), or the category cannot be used and there is no default category (in
+            `replace` mode).
 
     Returns:
         The payload for the serializer, and the names of the fields that were replaced.
@@ -206,21 +209,47 @@ def _prepare_priority(
 
     priority: Priority | None = None
     if not _is_blank(raw_id):
-        priority = _get_by_id(Priority, raw_id)
+        priority = _open_to_creation(
+            _get_by_id(Priority, raw_id), "priority_id", replace=replace
+        )
         if priority is None and replace and not _is_blank(raw_value):
             # An id that is unknown does not hide a value that is known
-            priority = _priority_from_value(raw_value)
+            priority = _open_to_creation(
+                _priority_from_value(raw_value), "priority", replace=replace
+            )
     elif not _is_blank(raw_value):
         priority = _priority_from_value(raw_value)
         if priority is None and not replace:
             raise ValidationError({"priority": [f"Unknown priority '{raw_value}'."]})
+        priority = _open_to_creation(priority, "priority", replace=replace)
 
     if priority is None and replace:
-        priority = Priority.objects.filter(default=True).first()
-        if priority is not None:
+        # A default priority closed to new incidents counts as none
+        priority = Priority.objects.filter(default=True, enabled_create=True).first()
+        if priority is None:
+            # Nothing to replace it with: the serializer rejects the call for its priority
+            payload.pop("priority_id", None)
+        else:
             replaced.append("priority")
     if priority is not None:
         payload["priority_id"] = str(priority.id)
+
+
+def _open_to_creation(
+    priority: Priority | None, field: str, *, replace: bool
+) -> Priority | None:
+    """The priority, unless it is closed to new incidents, as the declaration forms filter it.
+
+    A closed priority counts as unknown: it is replaced, or rejected as such.
+
+    Raises:
+        ValidationError: The priority is closed to new incidents, in `reject` mode.
+    """
+    if priority is None or priority.enabled_create:
+        return priority
+    if replace:
+        return None
+    raise ValidationError({field: ["This priority is closed to new incidents."]})
 
 
 def _prepare_environment(

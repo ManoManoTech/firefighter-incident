@@ -359,6 +359,30 @@ class TestRejectByDefault:
         assert "monitor-42" in caplog.text
         assert "priority" in caplog.text
 
+    @staticmethod
+    @pytest.mark.parametrize("field", ["priority", "priority_id"])
+    def test_a_priority_closed_to_new_incidents_is_rejected(
+        api: APIClient,
+        category: IncidentCategory,
+        follow_up: MagicMock,
+        field: str,
+    ) -> None:
+        """The declaration forms do not offer it: the route does not accept it either."""
+        closed = Priority.objects.exclude(default=True).first()
+        assert closed is not None
+        closed.enabled_create = False
+        closed.save()
+        body = _body(category)
+        del body["priority"]
+        body[field] = f"P{closed.value}" if field == "priority" else str(closed.id)
+
+        response = api.post(URL, body, format="json")
+
+        assert response.status_code == 400, response.content
+        assert response.json()["errors"][0]["attr"] == field
+        assert "closed to new incidents" in str(response.json())
+        follow_up.delay.assert_not_called()
+
 
 @pytest.mark.django_db
 class TestReplaceOnRequest:
@@ -436,6 +460,42 @@ class TestReplaceOnRequest:
         assert response.status_code == 201, response.content
         incident = Incident.objects.get(id=response.json()["id"])
         assert incident.incident_category == default_category
+
+    @pytest.mark.usefixtures("follow_up", "default_category")
+    @staticmethod
+    @pytest.mark.parametrize("field", ["priority", "priority_id"])
+    def test_a_priority_closed_to_new_incidents_is_replaced(
+        api: APIClient,
+        category: IncidentCategory,
+        field: str,
+    ) -> None:
+        closed = Priority.objects.exclude(default=True).first()
+        assert closed is not None
+        closed.enabled_create = False
+        closed.save()
+        body = _body(category, on_invalid="replace")
+        del body["priority"]
+        body[field] = f"P{closed.value}" if field == "priority" else str(closed.id)
+
+        response = api.post(URL, body, format="json")
+
+        assert response.status_code == 201, response.content
+        incident = Incident.objects.get(id=response.json()["id"])
+        assert incident.priority == Priority.objects.get(default=True)
+        assert response.json()["replaced"] == ["priority"]
+
+    @pytest.mark.usefixtures("follow_up", "default_category")
+    @staticmethod
+    def test_a_default_priority_closed_to_new_incidents_is_not_used(
+        api: APIClient,
+        category: IncidentCategory,
+    ) -> None:
+        Priority.objects.filter(default=True).update(enabled_create=False)
+
+        response = api.post(URL, _body(category, on_invalid="replace", priority="P9"), format="json")
+
+        assert response.status_code == 400, response.content
+        assert response.json()["errors"][0]["attr"] == "priority_id"
 
     @pytest.mark.usefixtures("follow_up", "default_category")
     @staticmethod
