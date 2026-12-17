@@ -1,7 +1,7 @@
 # Incidents from Datadog alerts
 
-!!! warning "Not released yet"
-    This page describes the setup decided in [ADR-0002](../architecture/adr/0002-alert-webhooks-use-the-incidents-api.md). The route behaves this way in pull requests that are not merged yet: see the [implementation notes](../architecture/alert-incidents-implementation.md).
+!!! note "FireFighter 0.0.85 or later"
+    This page describes the setup decided in [ADR-0002](../architecture/adr/0002-alert-webhooks-use-the-incidents-api.md), available from FireFighter 0.0.85. How the route works is in the [implementation notes](../architecture/alert-incidents-implementation.md).
 
 A Datadog monitor can open a FireFighter incident when it alerts. Datadog calls FireFighter through one webhook; each monitor says whether it opens incidents and, with its tags and its priority, where they go.
 
@@ -116,7 +116,7 @@ Tag every monitor that opts in with `impact:true`, even when the opt-in is the m
 
 The incident has no Commander. FireFighter posts a message in the incident channel, asking one of the responders to take the role and to check the priority, the category, the title, the summary and the environment, which come from the monitor. When FireFighter had to replace a value, the summary says which one.
 
-Until someone takes the role, FireFighter repeats the request in the channel: every 15 minutes for two hours for a P1 or a P2, every 30 minutes with no end for a P3, during office hours only. If nobody has, it escalates a P1 after 30 minutes and a P2 after two hours. A P3 is never escalated. The escalation is a message in the channel and, when the `FF_COMMANDER_CALL_ONCALL_SERVICE` setting names a PagerDuty service, a notification of its on-call. Set it: without it nobody is paged. An incident whose category has **Escalate to the on-call** turned off is escalated in the channel only: the on-call is never notified. The category is read at the escalation, so an incident moved to such a category before then is not paged. The delays are settings too (`FF_COMMANDER_CALL_*`).
+Until someone takes the role, FireFighter repeats the request in the channel: every 15 minutes for two hours for a P1 or a P2, at any hour, and every 30 minutes with no end for a P3, during office hours only. If nobody has, it escalates a P1 after 30 minutes and a P2 after two hours. A P3 is never escalated. The escalation is a message in the channel and, when the `FF_COMMANDER_CALL_ONCALL_SERVICE` setting names a PagerDuty service, a notification of its on-call. Set it: without it nobody is paged. An incident whose category has **Escalate to the on-call** turned off is escalated in the channel only: the on-call is never notified. The category is read at the escalation, so an incident moved to such a category before then is not paged. The delays are settings too (`FF_COMMANDER_CALL_*`).
 
 A P3 raised to P1 or P2 while it has no Commander is called for again, and its delays start over from that new call.
 

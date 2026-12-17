@@ -29,7 +29,7 @@ A Datadog webhook creates incidents by calling `POST /api/v2/firefighter/inciden
 
 ### 2. The route creates a complete incident
 
-One call creates what a Slack declaration creates: the incident, its impacts, a Jira ticket linked to it for every priority and, for P1–P3 only, a Slack channel. The route and the Slack declaration share these steps: neither has its own copy. This changes the route for every caller, not only for alerts. It has no callers today: on the deployment this was written for, no incident was ever created through it, and no API token in use is allowed to create incidents. Reading incidents on the same path, with `GET`, is used and keeps its behaviour; the category it returns gains one field, its default flag.
+One call creates what a Slack declaration creates: the incident, its impacts, a Jira ticket linked to it for every priority and, for P1–P3 only, a Slack channel. The route and the Slack declaration share these steps: neither has its own copy. This changes the route for every caller, not only for alerts. It has no callers today: on the deployment this was written for, no incident was ever created through it, and no API token in use is allowed to create incidents. Reading incidents on the same path, with `GET`, is used and keeps its behaviour; the category it returns gains two fields, its default flag and whether its incidents are escalated to the on-call.
 
 Nobody assesses the impacts of an alert, so they are recorded as *N/A*.
 
