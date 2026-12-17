@@ -138,15 +138,24 @@ def _lookback() -> timedelta:
     )
 
 
-def _escalate(incident: Incident, called_at: datetime, waiting_for: timedelta) -> None:
+def _escalation_mark(incident: Incident, called_at: datetime) -> str:
+    """Cache key recording that the escalation of this call was attempted."""
+    return f"commander_call_escalated:{incident.id}:{called_at.timestamp()}"
+
+
+def _escalate(incident: Incident, called_at: datetime, waiting_for: timedelta) -> bool:
     """Notify the on-call and say so in the channel, once for this call.
 
     The attempt is recorded before anything is sent: if the message cannot be posted after
     the on-call was notified, the next runs must not notify the on-call again.
+    Returns whether this run escalated, False when another one already had.
     """
-    mark = f"commander_call_escalated:{incident.id}:{called_at.timestamp()}"
-    if not cache.add(mark, value=True, timeout=ESCALATION_MARK_TIMEOUT):
-        return
+    if not cache.add(
+        _escalation_mark(incident, called_at),
+        value=True,
+        timeout=ESCALATION_MARK_TIMEOUT,
+    ):
+        return False
     oncall_notified = _notify_oncall(incident, waiting_for)
     incident.conversation.send_message_and_save(
         SlackMessageIncidentCommanderCallEscalation(
@@ -156,6 +165,7 @@ def _escalate(incident: Incident, called_at: datetime, waiting_for: timedelta) -
     logger.info(
         f"Escalated incident #{incident.id}, without a Commander for {waiting_for} (on-call notified: {oncall_notified})"
     )
+    return True
 
 
 def _call_again(incident: Incident, now: datetime) -> None:
@@ -189,12 +199,21 @@ def _call_again(incident: Incident, now: datetime) -> None:
     ]
 
     escalation_delay = _escalation_delay(incident)
-    escalated = any(
-        message.ff_type == SlackMessageIncidentCommanderCallEscalation.id
-        for message in since_the_call
+    # An escalation whose message could not be posted is only known by its mark: the
+    # incident is escalated all the same, and its reminders go on
+    escalated = (
+        any(
+            message.ff_type == SlackMessageIncidentCommanderCallEscalation.id
+            for message in since_the_call
+        )
+        or cache.get(_escalation_mark(incident, called_at)) is not None
     )
-    if escalation_delay and waiting_for >= escalation_delay and not escalated:
-        _escalate(incident, called_at, waiting_for)
+    if (
+        escalation_delay
+        and waiting_for >= escalation_delay
+        and not escalated
+        and _escalate(incident, called_at, waiting_for)
+    ):
         return
 
     if never_escalated:

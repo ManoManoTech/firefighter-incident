@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
     from firefighter.incidents.models.user import User
+    from firefighter.slack.messages.base import SlackMessageSurface
 
 
 def _declare(creator: User, *, assign_roles_to_creator: bool) -> Incident:
@@ -514,6 +515,52 @@ class TestCallForCommanderTask:
             if sent is SlackMessageIncidentCommanderCallEscalation
         ]
         assert len(escalations) == 1
+
+    def test_reminders_go_on_after_an_escalation_that_cannot_be_posted(
+        self, send: MagicMock, mocker: MockerFixture, settings: SettingsWrapper
+    ) -> None:
+        """The on-call was paged, but the channel never got the escalation message.
+
+        The incident is escalated all the same: the reminders go on until their two hours
+        are over, at their own pace, and nobody is paged again.
+        """
+        settings.ENABLE_PAGERDUTY = True
+        settings.FF_COMMANDER_CALL_ONCALL_SERVICE = "PSERVICE"
+        trigger = self._fake_pagerduty(mocker).trigger_oncall.trigger_oncall
+
+        def post(message: SlackMessageSurface) -> None:
+            if message.id == SlackMessageIncidentCommanderCallEscalation.id:
+                raise RuntimeError("is_archived")
+
+        send.side_effect = post
+        incident = self._incident(called_minutes_ago=40, priority_value=1)
+
+        call_for_commander()
+        trigger.assert_called_once()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
+
+        # The next run reminds, as the reminders of an escalated P1 go on
+        send.reset_mock()
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+        # The reminder was saved: none until the interval has passed again
+        send.reset_mock()
+        MessageFactory.create(
+            conversation=incident.conversation,
+            incident=incident,
+            ff_type=SlackMessageIncidentCommanderCallReminder.id,
+            ts=timezone.now(),
+        )
+        call_for_commander()
+        send.assert_not_called()
+
+        later = timezone.now() + timedelta(minutes=16)
+        mocker.patch.object(timezone, "now", return_value=later)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+        trigger.assert_called_once()
 
     def test_escalates_a_p1_after_its_shorter_delay(self, send: MagicMock) -> None:
         self._incident(called_minutes_ago=31, priority_value=1)
