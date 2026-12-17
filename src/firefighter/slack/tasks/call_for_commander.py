@@ -25,6 +25,9 @@ is called for again and starts over. So is an incident raised from a priority th
 escalated to one that is, as a P3 raised to P1 or P2: its escalation delay runs from that new
 call (`incident_updated_call_for_a_commander_handler`).
 
+A call or a reminder that Slack refuses is not saved, and the next run would find it still due:
+each one is attempted once per interval, whether it could be posted or not.
+
 It stops as soon as someone takes the role, when the incident is mitigated or closed, or when
 it is lowered to P4 or P5, which need no Commander. Unlike the other reminders it runs at any
 hour for a P1 or a P2: an incident without an owner does not wait for the office to open.
@@ -42,6 +45,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
+from slack_sdk.errors import SlackApiError
 
 from firefighter.firefighter.utils import is_during_office_hours
 from firefighter.incidents.enums import IncidentStatus
@@ -75,6 +79,9 @@ The channel is saved before the responders are invited and the call is posted: a
 between would post the call a second time. Inviting many responders can take a while when
 Slack rate-limits the invitations, hence more than the few seconds it usually takes.
 """
+
+MISSING_CALL_RETRY_INTERVAL = timedelta(minutes=15)
+"""Time between two attempts at a missing call, when the reminders are disabled."""
 
 HIGHEST_PRIORITY_VALUE = 1
 LOWEST_PRIORITY_WITH_A_COMMANDER = 3
@@ -189,6 +196,31 @@ def _escalate(incident: Incident, called_at: datetime, waiting_for: timedelta) -
     return True
 
 
+def _attempt_mark(incident: Incident) -> str:
+    """Cache key holding when a call or a reminder was last attempted on this incident."""
+    return f"commander_call_attempt:{incident.id}"
+
+
+def _post_once_per_interval(
+    incident: Incident,
+    message: SlackMessageIncidentCommanderCall
+    | SlackMessageIncidentCommanderCallReminder,
+    now: datetime,
+    interval: timedelta,
+) -> bool:
+    """Post the message unless one was attempted less than `interval` ago. Returns whether it was.
+
+    The attempt is recorded before the message is posted: one that fails is not saved, and
+    would otherwise be posted again by every run, each failure logged.
+    """
+    attempted_at: datetime | None = cache.get(_attempt_mark(incident))
+    if attempted_at is not None and now - attempted_at < interval:
+        return False
+    cache.set(_attempt_mark(incident), now, timeout=int(interval.total_seconds()))
+    incident.conversation.send_message_and_save(message)
+    return True
+
+
 def _call_again(incident: Incident, now: datetime) -> None:
     """Send what is due for one incident that still has no Commander."""
     calls = _messages(incident, SlackMessageIncidentCommanderCall.id)
@@ -196,10 +228,19 @@ def _call_again(incident: Incident, now: datetime) -> None:
         # The call of the channel opening could not be posted or saved: make it now, unless
         # the channel is still opening, or too old for this incident to be one this task follows
         channel_age = now - incident.conversation.created_at
-        if FIRST_CALL_GRACE_PERIOD <= channel_age <= _lookback():
-            incident.conversation.send_message_and_save(
-                SlackMessageIncidentCommanderCall(incident)
+        retry_interval = (
+            timedelta(minutes=settings.FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES)
+            or MISSING_CALL_RETRY_INTERVAL
+        )
+        if (
+            FIRST_CALL_GRACE_PERIOD <= channel_age <= _lookback()
+            and _post_once_per_interval(
+                incident,
+                SlackMessageIncidentCommanderCall(incident),
+                now,
+                retry_interval,
             )
+        ):
             logger.info(
                 f"Called for a Commander on incident #{incident.id}: the call of the channel opening was missing"
             )
@@ -256,10 +297,12 @@ def _call_again(incident: Incident, now: datetime) -> None:
         if not reminder_interval or waiting_for >= reminder_duration:
             return
     last_message_at = max([called_at, *(message.ts for message in since_the_call)])
-    if now - last_message_at >= reminder_interval:
-        incident.conversation.send_message_and_save(
-            SlackMessageIncidentCommanderCallReminder(incident, waiting_for)
-        )
+    if now - last_message_at >= reminder_interval and _post_once_per_interval(
+        incident,
+        SlackMessageIncidentCommanderCallReminder(incident, waiting_for),
+        now,
+        reminder_interval,
+    ):
         logger.info(
             f"Called again for a Commander on incident #{incident.id}, without one for {waiting_for}"
         )
@@ -309,6 +352,12 @@ def call_for_commander() -> None:
             continue
         try:
             _call_again(incident, now)
+        except SlackApiError as e:
+            # Slack refusing a post, as in an archived channel, is no fault of FireFighter
+            logger.warning(
+                f"Could not call for a Commander on incident #{incident.id}: Slack answered {e.response.get('error')}",
+                exc_info=True,
+            )
         except Exception:
             logger.exception(
                 f"Could not call for a Commander on incident #{incident.id}"

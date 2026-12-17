@@ -7,6 +7,7 @@ the role when the channel opens, repeats the call, then escalates it.
 
 from __future__ import annotations
 
+import logging
 import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING
@@ -15,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 from django.core.cache import cache
 from django.utils import timezone
+from slack_sdk.errors import SlackApiError
 
 from firefighter.api.serializers import _can_hold_roles
 from firefighter.incidents.enums import IncidentStatus
@@ -543,6 +545,90 @@ class TestCallForCommanderTask:
         call_for_commander()
 
         send.assert_not_called()
+
+    @staticmethod
+    def _slack_refuses(send: MagicMock) -> None:
+        """Every post fails, as in a channel Slack will not post in."""
+        send.side_effect = SlackApiError(
+            "not_in_channel", {"ok": False, "error": "not_in_channel"}
+        )
+
+    @staticmethod
+    def _errors(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+        return [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+    @pytest.mark.parametrize(
+        ("priority_value", "called_minutes_ago", "interval_minutes"),
+        [(2, 16, 15), (3, 31, 30)],
+    )
+    def test_a_reminder_that_cannot_be_posted_is_attempted_once_per_interval(
+        self,
+        send: MagicMock,
+        mocker: MockerFixture,
+        caplog: pytest.LogCaptureFixture,
+        priority_value: int,
+        called_minutes_ago: int,
+        interval_minutes: int,
+    ) -> None:
+        """Nothing is saved when the post fails: without a mark, every run would post again."""
+        self._slack_refuses(send)
+        self._incident(
+            called_minutes_ago=called_minutes_ago, priority_value=priority_value
+        )
+        now = timezone.now()
+        mock_now = mocker.patch.object(timezone, "now", return_value=now)
+
+        # The task runs every five minutes
+        for minutes in range(0, interval_minutes, 5):
+            mock_now.return_value = now + timedelta(minutes=minutes)
+            call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+        mock_now.return_value = now + timedelta(minutes=interval_minutes)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder] * 2
+
+        # Slack refusing a post is no error of FireFighter: the error monitor is not woken
+        assert self._errors(caplog) == []
+        assert any(
+            record.levelno == logging.WARNING
+            and "not_in_channel" in record.getMessage()
+            for record in caplog.records
+        )
+
+    def test_a_missing_call_that_cannot_be_posted_is_attempted_once_per_interval(
+        self,
+        send: MagicMock,
+        mocker: MockerFixture,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._slack_refuses(send)
+        incident = self._incident(called_minutes_ago=None)
+        IncidentChannel.objects.filter(incident=incident).update(
+            created_at=timezone.now() - timedelta(minutes=6)
+        )
+        now = timezone.now()
+        mock_now = mocker.patch.object(timezone, "now", return_value=now)
+
+        for minutes in (0, 5, 10):
+            mock_now.return_value = now + timedelta(minutes=minutes)
+            call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+
+        mock_now.return_value = now + timedelta(minutes=15)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall] * 2
+        assert self._errors(caplog) == []
+
+    def test_an_unexpected_failure_is_still_an_error(
+        self, send: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        send.side_effect = RuntimeError("a bug of FireFighter")
+        self._incident(called_minutes_ago=16)
+
+        call_for_commander()
+
+        assert len(self._errors(caplog)) == 1
 
     def test_leaves_an_incident_to_the_run_that_is_handling_it(
         self, send: MagicMock
