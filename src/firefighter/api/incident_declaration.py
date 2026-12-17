@@ -45,6 +45,9 @@ DEDUP_KEY_MAX_LENGTH: Final = 160
 """Length of `Incident.dedup_key`."""
 DESCRIPTION_MAX_LENGTH: Final = 1200
 """Length the declaration forms allow for a description. Applied when replacing bad data."""
+PRIORITY_VALUE_MAX_DIGITS: Final = 9
+"""More digits than a priority value has. A longer value is unknown, before `int()` reads it:
+it refuses a text of more than 4300 digits."""
 CHANNEL_MAX_PRIORITY_VALUE: Final = 3
 """A Slack channel is opened for P1 to P3, as for a Slack declaration."""
 ELLIPSIS: Final = "…"
@@ -174,7 +177,7 @@ def _get_by_id[T: models.Model](model: type[T], raw_id: Any) -> T | None:
 def _priority_from_value(raw_value: Any) -> Priority | None:
     """The priority for `P2`, `p2`, `2` or 2."""
     text = str(raw_value).strip().upper().removeprefix("P")
-    if not text.isdecimal():
+    if not text.isdecimal() or len(text) > PRIORITY_VALUE_MAX_DIGITS:
         return None
     return Priority.objects.filter(value=int(text)).first()
 

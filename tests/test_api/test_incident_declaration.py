@@ -298,6 +298,9 @@ class TestRejectByDefault:
             ({"environment": None}, "environment_id"),
             ({"incident_category_id": UNKNOWN_ID}, "incident_category_id"),
             ({"incident_category_id": "not-an-id"}, "incident_category_id"),
+            # Too many digits for `int()`, which raises past 4300 of them
+            ({"priority": "P" + "9" * 5000}, "priority"),
+            ({"priority": "9" * 20}, "priority"),
             ({"title": ""}, "title"),
             ({"title": "x" * (TITLE_MAX_LENGTH + 1)}, "title"),
             ({"on_invalid": "ignore"}, "on_invalid"),
@@ -397,6 +400,7 @@ class TestReplaceOnRequest:
         ("overrides", "replaced"),
         [
             ({"priority": "P9"}, ["priority"]),
+            ({"priority": "P" + "9" * 5000}, ["priority"]),
             ({"priority_id": UNKNOWN_ID, "priority": None}, ["priority"]),
             ({"environment": "nowhere"}, ["environment"]),
             ({"incident_category_id": UNKNOWN_ID}, ["incident_category"]),
