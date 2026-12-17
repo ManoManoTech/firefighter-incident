@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 from django.core.cache import cache
 from django.utils import timezone
+from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from firefighter.api.serializers import _can_hold_roles
@@ -618,6 +619,22 @@ class TestCallForCommanderTask:
         mock_now.return_value = now + timedelta(minutes=15)
         call_for_commander()
         assert self._sent(send) == [SlackMessageIncidentCommanderCall] * 2
+        assert self._errors(caplog) == []
+
+    def test_a_post_refused_by_slack_is_no_error_down_to_the_client(
+        self, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Nothing between the Slack client and the task logs the refusal as an error."""
+        refused = SlackApiError(
+            "not_in_channel", {"ok": False, "error": "not_in_channel"}
+        )
+        post = mocker.patch.object(WebClient, "chat_postMessage", side_effect=refused)
+        self._incident(called_minutes_ago=16)
+
+        call_for_commander()
+        call_for_commander()
+
+        post.assert_called_once()
         assert self._errors(caplog) == []
 
     def test_an_unexpected_failure_is_still_an_error(
