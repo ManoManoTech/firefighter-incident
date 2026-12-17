@@ -116,4 +116,4 @@ FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES: int = max(
 FF_COMMANDER_CALL_ONCALL_SERVICE: str = config(
     "FF_COMMANDER_CALL_ONCALL_SERVICE", default=""
 )
-"""PagerDuty ID of the service whose on-call is notified when an incident is escalated for lack of a Commander, e.g. `PXXXXXX`. Needs `ENABLE_PAGERDUTY`. Empty by default: the escalation is then only a message in the incident channel."""
+"""PagerDuty ID of the service whose on-call is notified when an incident is escalated for lack of a Commander, e.g. `PXXXXXX`. Needs `ENABLE_PAGERDUTY`. Empty by default: the escalation is then only a message in the incident channel. An incident category can opt out of this notification (`escalate_to_oncall`), for a team that has no on-call."""

@@ -105,10 +105,10 @@ incident_inlines: MutableSequence[type[InlineModelAdmin[Any, Incident]]] = []
 @admin.register(IncidentCategory)
 class IncidentCategoryAdmin(admin.ModelAdmin[IncidentCategory]):
     model = IncidentCategory
-    list_display = ["name", "group", "order", "private", "deploy_warning", "enabled_create", "default"]
+    list_display = ["name", "group", "order", "private", "deploy_warning", "enabled_create", "default", "escalate_to_oncall"]
     list_editable = ["order", "group", "private"]
     list_display_links = ["name"]
-    list_filter = ["private", "deploy_warning", "enabled_create", "default", "group"]
+    list_filter = ["private", "deploy_warning", "enabled_create", "default", "escalate_to_oncall", "group"]
     list_select_related = ["group"]
     ordering = ["group__order", "order"]
     search_fields = ["name", "group__name"]
@@ -131,6 +131,7 @@ class IncidentCategoryAdmin(admin.ModelAdmin[IncidentCategory]):
                     "deploy_warning",
                     "enabled_create",
                     "default",
+                    "escalate_to_oncall",
                     "channel_guidance",
                     "created_at",
                     "updated_at",

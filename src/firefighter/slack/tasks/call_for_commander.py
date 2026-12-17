@@ -10,8 +10,9 @@ as nobody has:
   `FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES`;
 - it escalates once, after `FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES` (or the P1 delay): a
   message in the channel and, when a PagerDuty service is configured, a notification of the
-  on-call. Only the priorities up to `FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY` are
-  escalated, P1 and P2 by default: nobody is paged for a P3, which is only called for.
+  on-call, unless the category of the incident is set not to escalate to the on-call. Only
+  the priorities up to `FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY` are escalated, P1 and P2
+  by default: nobody is paged for a P3, which is only called for.
 - an incident that is never escalated is called for at a slower pace, every
   `FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES`, and with no end: nothing else
   would ever ask for its Commander. These calls are only made during office hours: an
@@ -91,7 +92,15 @@ def _messages(incident: Incident, *ff_types: str) -> list[Message]:
 
 
 def _notify_oncall(incident: Incident, waiting_for: timedelta) -> bool:
-    """Notify the on-call of the configured PagerDuty service. Returns whether it was notified."""
+    """Notify the on-call of the configured PagerDuty service. Returns whether it was notified.
+
+    The category is the one of the incident now, at the escalation, not at the call.
+    """
+    if not incident.incident_category.escalate_to_oncall:
+        logger.info(
+            f"Incident #{incident.id} has no Commander: the on-call is not notified, its category '{incident.incident_category.name}' is set not to escalate to the on-call"
+        )
+        return False
     service_id = settings.FF_COMMANDER_CALL_ONCALL_SERVICE
     if not service_id or not settings.ENABLE_PAGERDUTY:
         return False

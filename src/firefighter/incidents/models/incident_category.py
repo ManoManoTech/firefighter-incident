@@ -166,6 +166,11 @@ class IncidentCategory(models.Model):
         default=False,
         help_text="Is this the default incident category? It is given to an incident declared by a machine through the API with a missing or unknown category, when the caller asks for bad data to be replaced. At most one category can be the default: choose a general one, whose responders can take an incident nobody owns yet. Not preselected in the declaration forms.",
     )
+    escalate_to_oncall = models.BooleanField(
+        "escalate to the on-call",
+        default=True,
+        help_text="Notify the on-call when an incident of this category is escalated because nobody took the Commander role. Disable for a category whose team has no on-call: the escalation is then a message in the incident channel only.",
+    )
     channel_guidance = models.TextField(
         blank=True,
         max_length=CHANNEL_GUIDANCE_MAX_LENGTH,

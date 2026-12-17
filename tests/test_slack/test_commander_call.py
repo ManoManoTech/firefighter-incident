@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from firefighter.api.serializers import _can_hold_roles
 from firefighter.incidents.enums import IncidentStatus
-from firefighter.incidents.factories import UserFactory
+from firefighter.incidents.factories import IncidentCategoryFactory, UserFactory
 from firefighter.incidents.models import Incident, IncidentCategory, Priority
 from firefighter.incidents.models.environment import Environment
 from firefighter.incidents.models.incident_membership import IncidentRole
@@ -632,6 +632,47 @@ class TestCallForCommanderTask:
 
         assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
         assert send.call_args.args[0].oncall_notified is False
+
+    def test_a_category_without_oncall_is_escalated_in_the_channel_only(
+        self, send: MagicMock, mocker: MockerFixture, settings: SettingsWrapper
+    ) -> None:
+        """The team of the category has no on-call: nobody is paged, the responders are called again."""
+        settings.ENABLE_PAGERDUTY = True
+        settings.FF_COMMANDER_CALL_ONCALL_SERVICE = "PSERVICE"
+        trigger = self._fake_pagerduty(mocker).trigger_oncall.trigger_oncall
+        incident = self._incident(called_minutes_ago=31, priority_value=1)
+        incident.incident_category = IncidentCategoryFactory.create(
+            name="Team without on-call", escalate_to_oncall=False
+        )
+        incident.save()
+
+        call_for_commander()
+
+        trigger.assert_not_called()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
+        assert send.call_args.args[0].oncall_notified is False
+
+    def test_the_category_is_read_when_the_incident_is_escalated(
+        self, send: MagicMock, mocker: MockerFixture, settings: SettingsWrapper
+    ) -> None:
+        """Moved to a category without on-call after the call, before the escalation: not paged."""
+        settings.ENABLE_PAGERDUTY = True
+        settings.FF_COMMANDER_CALL_ONCALL_SERVICE = "PSERVICE"
+        trigger = self._fake_pagerduty(mocker).trigger_oncall.trigger_oncall
+        incident = self._incident(called_minutes_ago=20, priority_value=1)
+        assert incident.incident_category.escalate_to_oncall is True
+
+        Incident.objects.filter(id=incident.id).update(
+            incident_category=IncidentCategoryFactory.create(
+                name="Team without on-call", escalate_to_oncall=False
+            )
+        )
+        later = timezone.now() + timedelta(minutes=11)
+        mocker.patch.object(timezone, "now", return_value=later)
+        call_for_commander()
+
+        trigger.assert_not_called()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
 
     def test_a_p3_is_never_escalated(
         self, send: MagicMock, mocker: MockerFixture, settings: SettingsWrapper
