@@ -249,10 +249,13 @@ def _prepare_priority(
             _get_by_id(Priority, raw_id), "priority_id", replace=replace
         )
         if priority is None and replace and not _is_blank(raw_value):
-            # An id that is unknown does not hide a value that is known
+            # An id that is unknown does not hide a value that is known. The id is not used:
+            # the caller is told, as for any value replaced
             priority = _open_to_creation(
                 _priority_from_value(raw_value), "priority", replace=replace
             )
+            if priority is not None:
+                replaced.append("priority_id")
     elif not _is_blank(raw_value):
         priority = _priority_from_value(raw_value)
         if priority is None and not replace:
@@ -299,6 +302,8 @@ def _prepare_environment(
         environment = _get_by_id(Environment, raw_id)
         if environment is None and replace and not _is_blank(raw_value):
             environment = _environment_from_value(raw_value)
+            if environment is not None:
+                replaced.append("environment_id")
     elif not _is_blank(raw_value):
         environment = _environment_from_value(raw_value)
         if environment is None and not replace:

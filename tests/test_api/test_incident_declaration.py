@@ -460,6 +460,7 @@ class TestReplaceOnRequest:
             ({"priority": "P9"}, ["priority"]),
             ({"priority": "P" + "9" * 5000}, ["priority"]),
             ({"priority_id": UNKNOWN_ID, "priority": None}, ["priority"]),
+            ({"priority_id": UNKNOWN_ID, "priority": "P9"}, ["priority"]),
             ({"environment": "nowhere"}, ["environment"]),
             ({"incident_category_id": UNKNOWN_ID}, ["incident_category"]),
             ({"incident_category_id": "not-an-id"}, ["incident_category"]),
@@ -1092,7 +1093,9 @@ class TestWhatReplaceModeRepairs:
         incident = Incident.objects.get(id=response.json()["id"])
         assert incident.priority.value == 1
         assert incident.environment == environment
-        assert response.json()["replaced"] == []
+        # The ids were not used: the caller is told, as for any value replaced
+        assert response.json()["replaced"] == ["priority_id", "environment_id"]
+        assert "priority id, environment id." in incident.description
 
 
 class TestEnvironmentAliasesSetting:
