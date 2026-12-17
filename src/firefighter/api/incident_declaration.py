@@ -159,8 +159,16 @@ def dedup_key_of(data: Mapping[str, Any]) -> str | None:
     if not dedup_key:
         return None
     if data.get("on_invalid") == ON_INVALID_REPLACE:
-        return dedup_key[:DEDUP_KEY_MAX_LENGTH]
+        return _truncated_dedup_key(dedup_key)
     return dedup_key
+
+
+def _truncated_dedup_key(dedup_key: str) -> str:
+    """The key cut to its length, then stripped as the serializer stores it.
+
+    A key cut on a space would otherwise be looked up with the space, and stored without it.
+    """
+    return dedup_key[:DEDUP_KEY_MAX_LENGTH].strip()
 
 
 def _dedup_key_text(raw_key: Any) -> str | None:
@@ -355,7 +363,7 @@ def _drop_blank_dedup_key(payload: dict[str, Any], replaced: list[str]) -> None:
 def _truncate_dedup_key(payload: dict[str, Any], replaced: list[str]) -> None:
     dedup_key = payload.get("dedup_key")
     if isinstance(dedup_key, str) and len(dedup_key) > DEDUP_KEY_MAX_LENGTH:
-        payload["dedup_key"] = dedup_key[:DEDUP_KEY_MAX_LENGTH]
+        payload["dedup_key"] = _truncated_dedup_key(dedup_key)
         replaced.append("dedup_key")
 
 

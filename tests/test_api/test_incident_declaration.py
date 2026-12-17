@@ -873,6 +873,46 @@ class TestNoAlertIsLostForItsData:
         follow_up.delay.assert_called_once()
 
     @staticmethod
+    @pytest.mark.usefixtures("complete")
+    def test_a_long_dedup_key_cut_on_a_space_still_deduplicates(
+        api: APIClient, category: IncidentCategory, follow_up: MagicMock
+    ) -> None:
+        """Cut at 160 characters then stripped, here as when it is stored."""
+        long_key = "k" * 159 + " " + "tail" * 10
+        body = _body(category, on_invalid="replace", dedup_key=long_key)
+
+        first = api.post(URL, body, format="json")
+        second = api.post(URL, body, format="json")
+
+        assert first.status_code == 201, first.content
+        incident = Incident.objects.get(id=first.json()["id"])
+        assert incident.dedup_key == "k" * 159
+        # Found by the early lookup, not by the constraint on the insert
+        assert second.status_code == 200, second.content
+        assert second.json()["id"] == incident.id
+        follow_up.delay.assert_called_once()
+
+    @staticmethod
+    def test_the_early_lookup_finds_a_long_key_cut_on_a_space(
+        api: APIClient, category: IncidentCategory, mocker: MockerFixture
+    ) -> None:
+        existing = IncidentFactory.create(dedup_key="k" * 159, _status=IncidentStatus.OPEN)
+        mocker.patch("firefighter.api.views.incidents.needs_channel_or_ticket", return_value=False)
+        prepare = mocker.patch(
+            "firefighter.api.views.incidents.prepare_incident_payload"
+        )
+
+        response = api.post(
+            URL,
+            _body(category, on_invalid="replace", dedup_key="k" * 159 + " tail"),
+            format="json",
+        )
+
+        assert response.status_code == 200, response.content
+        assert response.json()["id"] == existing.id
+        prepare.assert_not_called()
+
+    @staticmethod
     @pytest.mark.usefixtures("follow_up")
     def test_a_long_dedup_key_is_rejected_by_default(
         api: APIClient, category: IncidentCategory
