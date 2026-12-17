@@ -4,7 +4,7 @@ Working notes for [ADR-0002](adr/0002-alert-webhooks-use-the-incidents-api.md): 
 
 ## Status of the work
 
-Everything under *What to build* is implemented. It was written as five pull requests stacked in this order, and merged at once through the last one, #437; the first four were closed in its favour.
+Everything under *What to build* is implemented. It was written as five pull requests stacked in this order, then merged at once, with the fixes of the final review, through #450, which replaced them.
 
 | Step | Pull request |
 |---|---|
