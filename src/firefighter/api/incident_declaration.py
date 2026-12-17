@@ -483,14 +483,20 @@ def open_channel_and_ticket(incident: Incident, *, final_attempt: bool = False) 
             f"Jira ticket of incident #{incident.id} declared through the API postponed until its Slack channel exists"
         )
         return
-    try:
-        from firefighter.raid.incident_ticket import (
-            create_jira_ticket_for_incident,
-        )
+    from firefighter.raid.incident_ticket import (
+        JiraIssueMayExistError,
+        create_jira_ticket_for_incident,
+    )
 
+    try:
+        # Retried: an issue created by an attempt that failed afterwards is linked, not
+        # created again
         create_jira_ticket_for_incident(
-            incident, incident.created_by, impacts_data, jira_extra_fields
+            incident, incident.created_by, impacts_data, jira_extra_fields, retried=True
         )
+    except JiraIssueMayExistError as err:
+        # The next run links the issue if it exists, or creates it
+        logger.log(logging.ERROR if final_attempt else logging.WARNING, str(err))
     except Exception:
         logger.exception(
             f"Could not create the Jira ticket of incident #{incident.id} declared through the API"
