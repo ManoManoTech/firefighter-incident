@@ -95,7 +95,10 @@ def create_incident_slack_conversation(
         and hasattr(incident.created_by, "slack_user")
         and incident.created_by.slack_user
     ):
-        if not hasattr(incident.created_by, "slack_user"):
+        # A bot user, such as a service user declaring for a machine, is nobody in Slack
+        if not hasattr(incident.created_by, "slack_user") and not (
+            incident.created_by and incident.created_by.bot
+        ):
             SlackUser.objects.add_slack_id_to_user(incident.created_by)
         logger.debug(incident.created_by)
 
@@ -117,7 +120,7 @@ def create_incident_slack_conversation(
                 f"Could not import Slack opener user! Slack ID: {incident.created_by.slack_user.slack_id}, User {incident.created_by}, Channel ID {new_channel_id}",
                 exc_info=True,
             )
-    else:
+    elif not (incident.created_by and incident.created_by.bot):
         logger.warning("Could not find user Slack ID for opener_user!")
 
     # Send message in the created channel

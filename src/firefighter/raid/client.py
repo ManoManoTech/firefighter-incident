@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import logging
+from datetime import datetime
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -16,7 +17,9 @@ from firefighter.jira_app.models import JiraUser
 from firefighter.raid.models import FeatureTeam
 
 if TYPE_CHECKING:
-    from jira import Project
+    from collections.abc import Callable
+
+    from jira import Issue, Project
 
     from firefighter.raid.types import (
         JiraObject,
@@ -69,7 +72,14 @@ class RaidJiraClient(JiraClient):
         environments: list[str] | None = None,
         incident_category: str | None = None,
         project: str | None = None,
+        on_created: Callable[[str], None] | None = None,
     ) -> JiraObject:
+        """Create an issue, and return it as Jira stores it.
+
+        `on_created`, when given, is called with the key of the issue as soon as Jira has
+        created it, before the issue is read back: a failure after this call leaves an issue
+        in Jira, that the caller can find by its key.
+        """
         description_addendum: list[str] = []
         extra_args: dict[str, Any] = {}
         if assignee:
@@ -134,7 +144,7 @@ class RaidJiraClient(JiraClient):
             **extra_args,
         }
         issue = self._create_issue_with_reporter_fallback(
-            project, description, suggested_team_routing, issue_fields
+            project, description, suggested_team_routing, issue_fields, on_created
         )
         return self._jira_object(issue.raw)
 
@@ -144,7 +154,8 @@ class RaidJiraClient(JiraClient):
         description: str,
         suggested_team_routing: str | None,
         issue_fields: dict[str, Any],
-    ) -> Any:
+        on_created: Callable[[str], None] | None = None,
+    ) -> Issue:
         """Create the issue, retrying once with another reporter if Jira refuses it.
 
         A cached Jira account id is refused when the person's Atlassian account was
@@ -152,7 +163,7 @@ class RaidJiraClient(JiraClient):
         """
         try:
             return self._create_issue_with_fallback(
-                project, description, suggested_team_routing, issue_fields
+                project, description, suggested_team_routing, issue_fields, on_created
             )
         except JIRAError as err:
             reporter: str = issue_fields["reporter"]["id"]
@@ -169,6 +180,7 @@ class RaidJiraClient(JiraClient):
             description,
             suggested_team_routing,
             {**issue_fields, "reporter": {"id": new_reporter}},
+            on_created,
         )
 
     def _replace_invalid_reporter(
@@ -211,16 +223,15 @@ class RaidJiraClient(JiraClient):
         description: str,
         suggested_team_routing: str | None,
         issue_fields: dict[str, Any],
-    ) -> Any:
+        on_created: Callable[[str], None] | None = None,
+    ) -> Issue:
         """Create the issue in `project`, falling back to the default project on a 403.
 
         A feature team project may be archived, or not grant "Create Issues" to our
         Jira account: the ticket is then created in the default project rather than lost.
         """
         try:
-            return self.jira.create_issue(
-                project=project, description=description, **issue_fields
-            )
+            return self._post_issue(project, description, issue_fields, on_created)
         except JIRAError as err:
             if err.status_code != 403 or project == RAID_JIRA_PROJECT_KEY:
                 raise
@@ -233,9 +244,52 @@ class RaidJiraClient(JiraClient):
             f"\n\n_Automatic creation in the {project} project was refused by Jira "
             f"(archived project or missing permission): created in {RAID_JIRA_PROJECT_KEY} instead._"
         )
-        return self.jira.create_issue(
-            project=RAID_JIRA_PROJECT_KEY, description=description, **issue_fields
+        return self._post_issue(
+            RAID_JIRA_PROJECT_KEY, description, issue_fields, on_created
         )
+
+    def _post_issue(
+        self,
+        project: str,
+        description: str,
+        issue_fields: dict[str, Any],
+        on_created: Callable[[str], None] | None,
+    ) -> Issue:
+        """Create the issue and return it as Jira stores it.
+
+        With `on_created`, the two requests `JIRA.create_issue` makes by default (create, then
+        read back) are made one after the other here, to call it in between.
+        """
+        if on_created is None:
+            return self.jira.create_issue(
+                project=project, description=description, **issue_fields
+            )
+        created = self.jira.create_issue(
+            project=project, description=description, prefetch=False, **issue_fields
+        )
+        on_created(created.key)
+        return self.jira.issue(created.key)
+
+    def get_issue(self, issue_key: str) -> JiraObject:
+        """The issue with this key, as `create_issue` returns it."""
+        return self._jira_object(self.jira.issue(issue_key).raw)
+
+    def find_issues_with_label(self, label: str) -> list[tuple[datetime, JiraObject]]:
+        """The issues that carry this label, oldest first, with the time Jira created them.
+
+        Jira's search may not show an issue created a few seconds ago.
+        """
+        issues = self.jira.search_issues(
+            f'labels = "{label}" ORDER BY created ASC', maxResults=20
+        )
+        return [
+            (
+                # Such as `2026-12-17T10:00:00.000+0100`
+                datetime.fromisoformat(issue.raw["fields"]["created"]),
+                self._jira_object(issue.raw),
+            )
+            for issue in issues
+        ]
 
     def get_project_creation_problem(self, project_key: str) -> str | None:
         """Tell why issues cannot be created in a Jira project, or None if they can.

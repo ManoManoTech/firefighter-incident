@@ -46,6 +46,7 @@ Slack channel #{incident.slack_channel_name}: {incident.slack_channel_url}
 Incident Details:
 {details}
 """
+    # Every failure is raised again: without a response there is nothing to go on with
     try:
         res = pagerduty_service.client.create_incident(
             title=title,
@@ -60,9 +61,10 @@ Incident Details:
             logger.exception("User not found")
         else:
             logger.exception("Transient network error")
-            raise
+        raise
     except PDClientError:
         logger.exception("Non-transient network or client error")
+        raise
     # TODO Error handling
 
     if not 200 <= res.status_code < 300:

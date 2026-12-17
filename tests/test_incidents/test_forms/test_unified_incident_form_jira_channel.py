@@ -80,7 +80,8 @@ class TestCreateJiraTicketForIncidentWithChannel:
         mocker.patch(
             "firefighter.raid.models.JiraTicket.objects.create", return_value=jira_ticket
         )
-        mocker.patch("firefighter.incidents.forms.unified_incident.SelectImpactForm")
+        # The Jira step imports it lazily: patched at its source, not in the form module
+        mocker.patch("firefighter.incidents.forms.select_impact.SelectImpactForm")
         add_bookmark = mocker.patch.object(IncidentChannel, "add_bookmark")
         send_message = mocker.patch.object(IncidentChannel, "send_message_and_save")
 

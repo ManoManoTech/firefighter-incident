@@ -554,6 +554,37 @@ class TestRaidJiraClientBasics:
         assert "Reported by unknown-account" in second_call.kwargs["description"]
         mock_jira_client.jira.search_users.assert_not_called()
 
+    def test_create_issue_tells_the_key_once_after_a_refused_reporter(
+        self, mock_jira_client
+    ):
+        """`on_created` hears of the issue Jira created, not of the refused attempt."""
+        key = f"{RAID_JIRA_PROJECT_KEY}-4"
+        mock_jira_client.jira.create_issue.side_effect = [
+            self._invalid_reporter_error(),
+            Mock(key=key),
+        ]
+        mock_jira_client.jira.issue.return_value = self._issue(key)
+        on_created = Mock()
+
+        result = mock_jira_client.create_issue(
+            issuetype="Incident",
+            summary="Issue",
+            description="Description",
+            assignee=None,
+            reporter="unknown-account",
+            priority=5,
+            project=RAID_JIRA_PROJECT_KEY,
+            on_created=on_created,
+        )
+
+        assert result["key"] == key
+        on_created.assert_called_once_with(key)
+        first_call, second_call = mock_jira_client.jira.create_issue.call_args_list
+        assert first_call.kwargs["prefetch"] is False
+        assert second_call.kwargs["prefetch"] is False
+        assert second_call.kwargs["reporter"] == {"id": RAID_DEFAULT_JIRA_QRAFT_USER_ID}
+        mock_jira_client.jira.issue.assert_called_once_with(key)
+
     def test_create_issue_does_not_retry_when_default_reporter_is_refused(
         self, mock_jira_client
     ):

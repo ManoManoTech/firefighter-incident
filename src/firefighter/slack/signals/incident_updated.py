@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from django.conf import settings
 from django.dispatch.dispatcher import receiver
 from slack_sdk.errors import SlackApiError
 
@@ -12,6 +13,7 @@ from firefighter.incidents.signals import incident_key_events_updated, incident_
 from firefighter.slack.messages.slack_messages import (
     SlackMessageDeployWarning,
     SlackMessageIncidentCategoryGuidance,
+    SlackMessageIncidentCommanderCall,
     SlackMessageIncidentDowngradeHint,
     SlackMessageIncidentRolesUpdated,
     SlackMessageIncidentStatusUpdated,
@@ -26,6 +28,11 @@ from firefighter.slack.rules import (
     should_post_category_guidance,
     should_publish_in_general_channel,
     should_publish_in_it_deploy_channel,
+)
+from firefighter.slack.tasks.call_for_commander import (
+    LOWEST_PRIORITY_WITH_A_COMMANDER,
+    clear_call_due,
+    record_call_due,
 )
 from firefighter.slack.tasks.open_escalated_incident_channel import (
     open_escalated_incident_channel,
@@ -235,6 +242,68 @@ def incident_updated_category_guidance_handler(
     incident.conversation.send_message_and_save(
         SlackMessageIncidentCategoryGuidance(incident)
     )
+
+
+@receiver(signal=incident_updated, sender="update_status")
+def incident_updated_call_for_a_commander_handler(
+    sender: Any,
+    incident: Incident,
+    incident_update: IncidentUpdate,
+    updated_fields: list[str],
+    **kwargs: Any,
+) -> None:
+    """Ask for a Commander again when the priority of an incident that has none is raised over a line.
+
+    - Back to P1-P3 from P4 or P5. The call is made when the channel opens. An incident
+      lowered to P4 or P5 is let go, and its channel stays: raised again, it would otherwise
+      never be called for again.
+    - Into the priorities that are escalated (`FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY`),
+      from one that is not, as a P3 raised to P1 or P2. Its escalation delay would otherwise
+      run from the call made when it was a P3: from hours ago, too late for the task to follow
+      it, or from minutes ago, escalating it at once.
+
+    The `slack.call_for_commander` task counts from this new call. One update makes one call.
+    When it cannot be posted, it is recorded as due, and the task makes it.
+    """
+    old_priority: Priority | None = kwargs.get("old_priority")
+    if "priority_id" not in updated_fields or old_priority is None:
+        return
+    old_value, new_value = old_priority.value, incident.priority.value
+    lines = (
+        # P1-P3 need a Commander
+        LOWEST_PRIORITY_WITH_A_COMMANDER,
+        # The priorities up to this one are escalated. A P4 or a P5 needs no Commander
+        min(
+            settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY,
+            LOWEST_PRIORITY_WITH_A_COMMANDER,
+        ),
+    )
+    if not any(old_value > line >= new_value for line in lines):
+        return
+    if (
+        incident.commander is not None
+        or incident.status >= IncidentStatus.MITIGATED
+        or not incident_has_writable_channel(incident)
+    ):
+        return
+    try:
+        incident.conversation.send_message_and_save(
+            SlackMessageIncidentCommanderCall(incident)
+        )
+    except SlackApiError as e:
+        record_call_due(incident)
+        logger.warning(
+            f"Could not call for a Commander on incident #{incident.id}, raised to {incident.priority.name}: Slack answered {e.response.get('error')}. The call will be made again.",
+            exc_info=True,
+        )
+        return
+    except Exception:
+        record_call_due(incident)
+        logger.exception(
+            f"Could not call for a Commander on incident #{incident.id}, raised to {incident.priority.name}. The call will be made again."
+        )
+        return
+    clear_call_due(incident)
 
 
 @receiver(signal=incident_updated, sender="update_roles")
