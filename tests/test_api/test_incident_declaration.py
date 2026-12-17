@@ -220,6 +220,20 @@ class TestDeclareThroughTheRoute:
 
     @pytest.mark.usefixtures("follow_up")
     @staticmethod
+    def test_the_caller_cannot_set_ignore(
+        api: APIClient,
+        category: IncidentCategory,
+    ) -> None:
+        """`ignore` leaves an incident out of the metrics: not for a public route to decide."""
+        response = api.post(URL, _body(category, ignore=True), format="json")
+
+        assert response.status_code == 201, response.content
+        assert Incident.objects.get(id=response.json()["id"]).ignore is False
+        # Still read
+        assert response.json()["ignore"] is False
+
+    @pytest.mark.usefixtures("follow_up")
+    @staticmethod
     def test_environment_alias(
         api: APIClient,
         category: IncidentCategory,
