@@ -25,7 +25,13 @@ def get_jira_user_from_user(user: User) -> JiraUser:
 
     The default Jira user is returned when the Jira API fails, and also when the user has no
     Jira account: a service user that declares incidents through the API, for instance.
+
+    A bot (`User.bot`) gets the default Jira user without being looked up: the lookup goes by
+    the start of the email, which could match a person, whose Jira account would then be
+    linked to the bot.
     """
+    if user.bot:
+        return _default_jira_user()
     try:
         return jira_client.get_jira_user_from_user(user)
     except JiraAPIError:
@@ -36,7 +42,10 @@ def get_jira_user_from_user(user: User) -> JiraUser:
         # No Jira account for this user, or no email to look one up with (ValueError).
         # Expected for a service user, hence not logged as an error.
         logger.warning(f"User {user.id} has no Jira user: using the default Jira user")
+    return _default_jira_user()
 
+
+def _default_jira_user() -> JiraUser:
     try:
         jira_user = jira_client.get_jira_user_from_jira_id(
             RAID_DEFAULT_JIRA_QRAFT_USER_ID
