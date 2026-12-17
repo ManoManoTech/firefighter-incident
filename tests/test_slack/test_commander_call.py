@@ -503,11 +503,24 @@ class TestCallForCommanderTask:
         self, send: MagicMock
     ) -> None:
         """Without it the incident would get no reminder and no escalation, silently."""
-        self._incident(called_minutes_ago=None)
+        incident = self._incident(called_minutes_ago=None)
+        IncidentChannel.objects.filter(incident=incident).update(
+            created_at=timezone.now() - timedelta(minutes=6)
+        )
 
         call_for_commander()
 
         assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+
+    def test_leaves_the_call_to_a_channel_that_is_still_opening(
+        self, send: MagicMock
+    ) -> None:
+        """The channel is saved seconds before its opening posts the call: it is not made twice."""
+        self._incident(called_minutes_ago=None)
+
+        call_for_commander()
+
+        send.assert_not_called()
 
     def test_ignores_an_old_channel_that_was_never_called_for(
         self, send: MagicMock

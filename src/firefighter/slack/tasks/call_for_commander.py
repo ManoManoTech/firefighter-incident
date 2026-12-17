@@ -6,7 +6,8 @@ holds no role (see ADR-0002). When the channel of such an incident opens, FireFi
 invited responders to take the role (`call_for_a_commander`). This task takes it from there,
 for as long as nobody has:
 
-- it makes the call itself when the one of the channel opening could not be posted;
+- it makes the call itself when the one of the channel opening could not be posted, once the
+  channel opening has had `FIRST_CALL_GRACE_PERIOD` to post it;
 - it repeats the call every `FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES`, for
   `FF_COMMANDER_CALL_REMINDER_DURATION_MINUTES`;
 - it escalates once, after `FF_COMMANDER_CALL_ESCALATION_DELAY_MINUTES` (or the P1 delay): a
@@ -66,6 +67,14 @@ INCIDENT_LOCK_TIMEOUT = 5 * 60
 """Seconds during which a second run leaves an incident to the run that is handling it."""
 ESCALATION_MARK_TIMEOUT = 24 * 60 * 60
 """Seconds during which an escalation that was attempted is not attempted again."""
+
+FIRST_CALL_GRACE_PERIOD = timedelta(minutes=5)
+"""Time the opening of a channel has to post its call, before this task makes the call instead.
+
+The channel is saved before the responders are invited and the call is posted: a run in
+between would post the call a second time. Inviting many responders can take a while when
+Slack rate-limits the invitations, hence more than the few seconds it usually takes.
+"""
 
 HIGHEST_PRIORITY_VALUE = 1
 LOWEST_PRIORITY_WITH_A_COMMANDER = 3
@@ -185,8 +194,9 @@ def _call_again(incident: Incident, now: datetime) -> None:
     calls = _messages(incident, SlackMessageIncidentCommanderCall.id)
     if not calls:
         # The call of the channel opening could not be posted or saved: make it now, unless
-        # the channel is too old for this incident to be one this task follows
-        if now - incident.conversation.created_at <= _lookback():
+        # the channel is still opening, or too old for this incident to be one this task follows
+        channel_age = now - incident.conversation.created_at
+        if FIRST_CALL_GRACE_PERIOD <= channel_age <= _lookback():
             incident.conversation.send_message_and_save(
                 SlackMessageIncidentCommanderCall(incident)
             )
