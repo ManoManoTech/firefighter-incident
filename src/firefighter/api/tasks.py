@@ -35,6 +35,9 @@ def open_incident_channel_and_ticket(self: Any, incident_id: int) -> None:
     and Jira do, and no web worker waits for them. It can run any number of times: a step
     already done is skipped. It runs again, a few times, when a step is still missing, and
     the route queues it again when a later call finds the incident incomplete.
+
+    The Jira ticket of an incident that needs a channel waits for the channel, so that the
+    two are linked; on the last run it is opened even without the channel.
     """
     lock = f"api_incident_follow_up:{incident_id}"
     # Two runs close together (the first one, and one queued by a retry of the caller)
@@ -42,15 +45,16 @@ def open_incident_channel_and_ticket(self: Any, incident_id: int) -> None:
     if not cache.add(lock, value=True, timeout=FOLLOW_UP_LOCK_TIMEOUT):
         logger.info("Follow-up of incident #%s already running", incident_id)
         return
+    final_attempt = self.request.retries >= FOLLOW_UP_MAX_RETRIES
     try:
         incident = Incident.objects.get(pk=incident_id)
-        open_channel_and_ticket(incident)
+        open_channel_and_ticket(incident, final_attempt=final_attempt)
         still_missing = needs_channel_or_ticket(Incident.objects.get(pk=incident_id))
     finally:
         cache.delete(lock)
 
     if still_missing:
-        if self.request.retries >= FOLLOW_UP_MAX_RETRIES:
+        if final_attempt:
             logger.error(
                 f"Incident #{incident_id} declared through the API is still without its Slack channel or its Jira ticket after {FOLLOW_UP_MAX_RETRIES} retries"
             )

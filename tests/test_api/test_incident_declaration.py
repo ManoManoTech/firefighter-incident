@@ -39,7 +39,7 @@ from firefighter.incidents.models.impact import ImpactType, LevelChoices
 from firefighter.incidents.models.user import User
 from firefighter.jira_app.models import JiraUser
 from firefighter.raid.models import JiraTicket
-from firefighter.slack.factories import SlackUserFactory
+from firefighter.slack.factories import IncidentChannelFactory, SlackUserFactory
 from firefighter.slack.models.user import SlackUser
 
 if TYPE_CHECKING:
@@ -578,9 +578,12 @@ class TestOpenChannelAndTicket:
 
     @pytest.fixture
     def channel_signal(self, mocker: MockerFixture) -> MagicMock:
-        return mocker.patch(
+        """The channel step, which opens the channel."""
+        signal = mocker.patch(
             "firefighter.api.incident_declaration.create_incident_conversation"
         )
+        signal.send.side_effect = _open_the_channel
+        return signal
 
     @pytest.fixture
     def jira_step(self, mocker: MockerFixture, settings: SettingsWrapper) -> MagicMock:
@@ -616,13 +619,47 @@ class TestOpenChannelAndTicket:
         channel_signal.send.assert_not_called()
         jira_step.assert_called_once()
 
-    def test_a_failing_channel_does_not_prevent_the_ticket(
+    def test_a_failing_channel_postpones_the_ticket(
+        self,
+        channel_signal: MagicMock,
+        jira_step: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Without its channel, the ticket could not be linked to it: the next attempt opens both."""
+        channel_signal.send.side_effect = RuntimeError("Slack is down")
+        incident = self._incident(1)
+
+        with caplog.at_level("INFO", logger="firefighter.api.incident_declaration"):
+            open_channel_and_ticket(incident)
+
+        jira_step.assert_not_called()
+        postponed = [
+            record
+            for record in caplog.records
+            if "Jira ticket of incident" in record.getMessage()
+        ]
+        assert [record.levelname for record in postponed] == ["WARNING"]
+
+    def test_a_failing_channel_does_not_prevent_the_ticket_on_the_last_attempt(
         self, channel_signal: MagicMock, jira_step: MagicMock
     ) -> None:
         channel_signal.send.side_effect = RuntimeError("Slack is down")
 
-        open_channel_and_ticket(self._incident(1))
+        open_channel_and_ticket(self._incident(1), final_attempt=True)
 
+        jira_step.assert_called_once()
+
+    def test_without_slack_the_ticket_does_not_wait_for_a_channel(
+        self,
+        channel_signal: MagicMock,
+        jira_step: MagicMock,
+        settings: SettingsWrapper,
+    ) -> None:
+        settings.ENABLE_SLACK = False
+
+        open_channel_and_ticket(self._incident(2))
+
+        channel_signal.send.assert_not_called()
         jira_step.assert_called_once()
 
     @pytest.mark.usefixtures("channel_signal")
@@ -1004,6 +1041,109 @@ class TestTheFollowUpTask:
 
         assert response.status_code == 201, response.content
         assert "Could not queue" in caplog.text
+
+
+@pytest.mark.django_db
+class TestTheTicketFollowsTheChannel:
+    """The task opens the channel, then the ticket, which is linked to the channel.
+
+    A ticket created before its channel would never be linked to it: the task does not open
+    it until the channel exists, except on its last attempt, as a ticket without the link
+    is better than no ticket.
+    """
+
+    @pytest.fixture
+    def channel_signal(self, mocker: MockerFixture) -> MagicMock:
+        """The channel step: it opens the channel, unless a test makes it fail."""
+        signal = mocker.patch(
+            "firefighter.api.incident_declaration.create_incident_conversation"
+        )
+        signal.send.side_effect = _open_the_channel
+        return signal
+
+    @pytest.fixture
+    def jira_step(self, mocker: MockerFixture, settings: SettingsWrapper) -> MagicMock:
+        """The Jira step: it creates the ticket, and records whether the channel existed."""
+        settings.ENABLE_RAID = True
+        reporter = JiraUser.objects.create(
+            id="jira-reporter", user=UserFactory.create()
+        )
+        step = mocker.patch(
+            "firefighter.raid.incident_ticket.create_jira_ticket_for_incident"
+        )
+        step.had_a_channel = []
+
+        def create_ticket(incident: Incident, *args: Any) -> None:
+            step.had_a_channel.append(hasattr(incident, "conversation"))
+            JiraTicket.objects.create(
+                id=4242, key="INC-4242", incident=incident, reporter=reporter
+            )
+
+        step.side_effect = create_ticket
+        return step
+
+    @staticmethod
+    def test_a_failing_channel_postpones_the_ticket_to_the_next_attempt(
+        channel_signal: MagicMock, jira_step: MagicMock
+    ) -> None:
+        incident = IncidentFactory.create(priority=Priority.objects.get(value=2))
+        # Slack fails on the first attempt only
+        channel_signal.send.side_effect = _fail_once_then(_open_the_channel)
+
+        open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        assert channel_signal.send.call_count == 2
+        # One ticket, opened once the channel exists, so that it is linked to it
+        jira_step.assert_called_once()
+        assert jira_step.had_a_channel == [True]
+
+    @staticmethod
+    def test_on_the_last_attempt_the_ticket_is_opened_without_a_channel(
+        channel_signal: MagicMock,
+        jira_step: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        incident = IncidentFactory.create(priority=Priority.objects.get(value=2))
+        channel_signal.send.side_effect = RuntimeError("Slack is down")
+
+        with caplog.at_level("ERROR", logger="firefighter.api.tasks"):
+            open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        # The first run and its three retries try the channel; the last one opens the ticket
+        assert channel_signal.send.call_count == 4
+        jira_step.assert_called_once()
+        assert jira_step.had_a_channel == [False]
+        assert "still without its Slack channel or its Jira ticket" in caplog.text
+
+    @staticmethod
+    def test_a_low_priority_gets_its_ticket_at_once(
+        channel_signal: MagicMock, jira_step: MagicMock
+    ) -> None:
+        incident = IncidentFactory.create(priority=Priority.objects.get(value=4))
+
+        open_incident_channel_and_ticket.apply(args=(incident.id,))
+
+        channel_signal.send.assert_not_called()
+        jira_step.assert_called_once()
+        assert jira_step.had_a_channel == [False]
+
+
+def _open_the_channel(_sender: str, incident: Incident, **_kwargs: Any) -> None:
+    """What the channel signal does when Slack answers: the incident gets its channel."""
+    IncidentChannelFactory.create(incident=incident)
+
+
+def _fail_once_then(succeed: Any) -> Any:
+    """A side effect that raises the first time, then behaves as `succeed`."""
+    calls: list[tuple[Any, ...]] = []
+
+    def side_effect(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("Slack is down")
+        return succeed(*args, **kwargs)
+
+    return side_effect
 
 
 @pytest.mark.django_db

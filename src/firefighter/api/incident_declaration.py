@@ -355,16 +355,23 @@ def needs_channel_or_ticket(incident: Incident) -> bool:
     return _needs_channel(incident) or _needs_ticket(incident)
 
 
-def open_channel_and_ticket(incident: Incident) -> None:
+def open_channel_and_ticket(incident: Incident, *, final_attempt: bool = False) -> None:
     """Run what a Slack declaration runs once the incident exists.
 
     The Slack channel for P1 to P3, then the Jira ticket for every priority: the order of
-    the Slack declaration, in which the Jira step refreshes the announcement of the channel.
+    the Slack declaration, in which the Jira step links the ticket and the channel (bookmark,
+    link in the announcement, remote link in Jira). A ticket opened before its channel would
+    never be linked to it, as a later run skips the ticket that exists.
 
     Called after the answer to the caller, by the `api.open_incident_channel_and_ticket`
     task. A step already done is skipped, so that it can run again for the same incident. A
-    failure of one step is logged and does not prevent the other: the incident exists
-    whatever happens here.
+    failure of a step is logged and does not raise: the incident exists whatever happens
+    here. When the channel is still missing, the Jira step waits for the next run, except on
+    the last one: a ticket without the link to its channel is better than no ticket.
+
+    Args:
+        incident: The incident declared through the API.
+        final_attempt: No run follows this one: open the ticket even without its channel.
     """
     impacts_data = not_applicable_impacts()
     jira_extra_fields: dict[str, Any] = {
@@ -388,16 +395,23 @@ def open_channel_and_ticket(incident: Incident) -> None:
     # Read again: the channel, which the Jira step looks for, was created on another
     # instance of the incident
     incident = Incident.objects.get(pk=incident.pk)
-    if _needs_ticket(incident):
-        try:
-            from firefighter.raid.incident_ticket import (
-                create_jira_ticket_for_incident,
-            )
+    if not _needs_ticket(incident):
+        return
+    if _needs_channel(incident) and not final_attempt:
+        # Not an error: the task runs again, and the next run opens both in order
+        logger.warning(
+            f"Jira ticket of incident #{incident.id} declared through the API postponed until its Slack channel exists"
+        )
+        return
+    try:
+        from firefighter.raid.incident_ticket import (
+            create_jira_ticket_for_incident,
+        )
 
-            create_jira_ticket_for_incident(
-                incident, incident.created_by, impacts_data, jira_extra_fields
-            )
-        except Exception:
-            logger.exception(
-                f"Could not create the Jira ticket of incident #{incident.id} declared through the API"
-            )
+        create_jira_ticket_for_incident(
+            incident, incident.created_by, impacts_data, jira_extra_fields
+        )
+    except Exception:
+        logger.exception(
+            f"Could not create the Jira ticket of incident #{incident.id} declared through the API"
+        )
