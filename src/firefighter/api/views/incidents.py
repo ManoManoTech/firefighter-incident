@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from firefighter.api.incident_declaration import (
     dedup_key_of,
     find_open_incident,
+    jira_extra_fields_for,
     needs_channel_or_ticket,
     prepare_incident_payload,
     save_not_applicable_impacts,
@@ -453,4 +454,9 @@ class CreateIncidentViewSet(
 
     def perform_create(self, serializer: BaseSerializer[Incident]) -> None:
         # The creator is the authenticated user: a caller does not choose it
-        serializer.save(created_by=self.request.user)
+        serializer.save(
+            created_by=self.request.user,
+            custom_fields=jira_extra_fields_for(
+                serializer.validated_data["environment"]
+            ),
+        )

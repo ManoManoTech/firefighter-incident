@@ -52,6 +52,16 @@ PLATFORM_ALL: Final = "platform-All"
 """Platform sent to Jira for an incident declared through the API, which carries none."""
 
 
+def jira_extra_fields_for(environment: Environment) -> dict[str, Any]:
+    """The fields of an incident declared through the API that only Jira reads.
+
+    The environments and the platforms, in the shape the declaration form gives them: the
+    Jira step receives them, and the incident stores them in `custom_fields`, where the
+    post-mortem ticket reads them.
+    """
+    return {"environments": [environment.value], "platforms": [PLATFORM_ALL]}
+
+
 def find_open_incident(dedup_key: str | None) -> Incident | None:
     """The open incident that carries this `dedup_key`, if there is one.
 
@@ -374,10 +384,7 @@ def open_channel_and_ticket(incident: Incident, *, final_attempt: bool = False) 
         final_attempt: No run follows this one: open the ticket even without its channel.
     """
     impacts_data = not_applicable_impacts()
-    jira_extra_fields: dict[str, Any] = {
-        "environments": [incident.environment.value],
-        "platforms": [PLATFORM_ALL],
-    }
+    jira_extra_fields = jira_extra_fields_for(incident.environment)
 
     if _needs_channel(incident):
         try:

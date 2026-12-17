@@ -234,6 +234,27 @@ class TestDeclareThroughTheRoute:
 
     @pytest.mark.usefixtures("follow_up")
     @staticmethod
+    def test_stores_the_environment_and_the_platform_as_the_form_does(
+        api: APIClient,
+        category: IncidentCategory,
+    ) -> None:
+        """The post-mortem ticket reads them from the incident, as for a Slack declaration."""
+        environment = Environment.objects.exclude(default=True).first()
+        assert environment is not None
+
+        response = api.post(
+            URL, _body(category, environment=environment.value), format="json"
+        )
+
+        assert response.status_code == 201, response.content
+        incident = Incident.objects.get(id=response.json()["id"])
+        assert incident.custom_fields == {
+            "environments": [environment.value],
+            "platforms": ["platform-All"],
+        }
+
+    @pytest.mark.usefixtures("follow_up")
+    @staticmethod
     def test_environment_alias(
         api: APIClient,
         category: IncidentCategory,
