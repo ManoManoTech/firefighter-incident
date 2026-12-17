@@ -15,6 +15,7 @@ webhook can declare an incident (see ADR-0002):
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Final
 
 from django.conf import settings
@@ -53,6 +54,9 @@ CHANNEL_MAX_PRIORITY_VALUE: Final = 3
 ELLIPSIS: Final = "…"
 PLATFORM_ALL: Final = "platform-All"
 """Platform sent to Jira for an incident declared through the API, which carries none."""
+SLACK_SPECIAL_SEQUENCE: Final = re.compile(r"<([!@#][^<>]*)>")
+"""What Slack renders as a mention: `<!channel>`, `<!here>`, `<!subteam^…>`, `<@U…>`, `<#C…>`."""
+SLACK_SPECIAL_OPENING: Final = re.compile(r"<+(?=[!@#])")
 
 
 def jira_extra_fields_for(environment: Environment) -> dict[str, Any]:
@@ -127,6 +131,7 @@ def prepare_incident_payload(data: Mapping[str, Any]) -> tuple[dict[str, Any], l
 
     # The creator is the authenticated user, never a value chosen by the caller
     payload.pop("created_by_email", None)
+    _neutralise_slack_mentions(payload)
 
     replaced: list[str] = []
     _prepare_priority(payload, replaced, replace=replace)
@@ -163,6 +168,29 @@ def _dedup_key_text(raw_key: Any) -> str | None:
     if isinstance(raw_key, bool) or not isinstance(raw_key, str | int | float):
         return None
     return str(raw_key).strip()
+
+
+def _neutralise_slack_mentions(payload: dict[str, Any]) -> None:
+    """Keep the title and the description from notifying anyone when they are posted to Slack.
+
+    A caller of a public route must not reach `@channel`, a user group or a person: the angle
+    brackets around a Slack special sequence are dropped (`<!channel>` gives `!channel`).
+    Nothing else is escaped, as the text is also shown in Jira and in the web UI. Not reported
+    as replaced: the caller has nothing to fix.
+    """
+    for field in ("title", "description"):
+        text = payload.get(field)
+        if isinstance(text, str):
+            payload[field] = _without_slack_mentions(text)
+
+
+def _without_slack_mentions(text: str) -> str:
+    """The text without the Slack special sequences, nested ones included (`<<!here>>`)."""
+    previous = None
+    while previous != text:
+        previous, text = text, SLACK_SPECIAL_SEQUENCE.sub(r"\1", text)
+    # An opening left without its closing bracket, such as `<!here`, goes too
+    return SLACK_SPECIAL_OPENING.sub("", text)
 
 
 def _is_blank(value: Any) -> bool:

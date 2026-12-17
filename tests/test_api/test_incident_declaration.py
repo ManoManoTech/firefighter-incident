@@ -255,6 +255,40 @@ class TestDeclareThroughTheRoute:
 
     @pytest.mark.usefixtures("follow_up")
     @staticmethod
+    @pytest.mark.parametrize(
+        ("field", "sent", "stored"),
+        [
+            ("title", "Checkout <!channel> is down", "Checkout !channel is down"),
+            ("title", "Paging <!here> now", "Paging !here now"),
+            ("description", "Ask <!everyone>", "Ask !everyone"),
+            ("description", "Ask <!subteam^S123|@team>", "Ask !subteam^S123|@team"),
+            ("description", "Ask <@U123ABC> in <#C123|ops>", "Ask @U123ABC in #C123|ops"),
+            ("title", "Nested <<!channel>> mention", "Nested !channel mention"),
+            ("description", "Nested <<<@U1>>>", "Nested @U1"),
+            ("description", "Unclosed <!channel", "Unclosed !channel"),
+            ("description", "a < b and c > d, <https://example.com|link>", "a < b and c > d, <https://example.com|link>"),
+        ],
+    )
+    def test_slack_mentions_are_neutralised(
+        api: APIClient,
+        category: IncidentCategory,
+        field: str,
+        sent: str,
+        stored: str,
+    ) -> None:
+        """The text is posted to Slack: a caller must not notify a channel or a team with it."""
+        for on_invalid in ("reject", "replace"):
+            response = api.post(
+                URL, _body(category, on_invalid=on_invalid, **{field: sent}), format="json"
+            )
+
+            assert response.status_code == 201, response.content
+            assert getattr(Incident.objects.get(id=response.json()["id"]), field) == stored
+            # Not something the caller has to fix
+            assert response.json()["replaced"] == []
+
+    @pytest.mark.usefixtures("follow_up")
+    @staticmethod
     def test_environment_alias(
         api: APIClient,
         category: IncidentCategory,
