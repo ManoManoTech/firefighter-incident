@@ -17,8 +17,9 @@ for as long as nobody has:
   by default: nobody is paged for a P3, which is only called for.
 - an incident that is never escalated is called for at a slower pace, every
   `FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES`, and with no end: nothing else
-  would ever ask for its Commander. These calls are only made during office hours: an
-  incident that can wait does not fill its channel overnight.
+  would ever ask for its Commander. These calls, and the call it makes itself when the one of
+  the channel opening is missing, are only made during office hours: an incident that can
+  wait does not fill its channel overnight.
 
 Everything is counted from the latest call. An incident lowered to P4 or P5, then raised again,
 is called for again and starts over. So is an incident raised from a priority that is not
@@ -80,6 +81,11 @@ between would post the call a second time. Inviting many responders can take a w
 Slack rate-limits the invitations, hence more than the few seconds it usually takes.
 """
 
+UNESCALATED_MISSING_CALL_LOOKBACK = timedelta(days=4)
+"""How long a missing call is still made on an incident that is never escalated.
+
+Only made during office hours, it can wait past a night or a long weekend.
+"""
 MISSING_CALL_RETRY_INTERVAL = timedelta(minutes=15)
 """Time between two attempts at a missing call, when the reminders are disabled."""
 
@@ -232,6 +238,30 @@ def _post_once_per_interval(
     return True
 
 
+def _make_the_missing_call(incident: Incident, now: datetime, missing: str) -> bool:
+    """Make a call that should have been posted, once per interval. Returns whether it was.
+
+    An incident that is never escalated is only called for during office hours, as for its
+    reminders: only the call of the channel opening is made at any hour.
+    """
+    if _is_never_escalated(incident) and not is_during_office_hours(
+        timezone.localtime(now)
+    ):
+        return False
+    retry_interval = (
+        timedelta(minutes=settings.FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES)
+        or MISSING_CALL_RETRY_INTERVAL
+    )
+    if not _post_once_per_interval(
+        incident, SlackMessageIncidentCommanderCall(incident), now, retry_interval
+    ):
+        return False
+    logger.info(
+        f"Called for a Commander on incident #{incident.id}: the call of {missing} was missing"
+    )
+    return True
+
+
 def _call_again(incident: Incident, now: datetime) -> None:
     """Send what is due for one incident that still has no Commander."""
     calls = _messages(incident, SlackMessageIncidentCommanderCall.id)
@@ -239,22 +269,13 @@ def _call_again(incident: Incident, now: datetime) -> None:
         # The call of the channel opening could not be posted or saved: make it now, unless
         # the channel is still opening, or too old for this incident to be one this task follows
         channel_age = now - incident.conversation.created_at
-        retry_interval = (
-            timedelta(minutes=settings.FF_COMMANDER_CALL_REMINDER_INTERVAL_MINUTES)
-            or MISSING_CALL_RETRY_INTERVAL
+        lookback = (
+            UNESCALATED_MISSING_CALL_LOOKBACK
+            if _is_never_escalated(incident)
+            else _lookback()
         )
-        if (
-            FIRST_CALL_GRACE_PERIOD <= channel_age <= _lookback()
-            and _post_once_per_interval(
-                incident,
-                SlackMessageIncidentCommanderCall(incident),
-                now,
-                retry_interval,
-            )
-        ):
-            logger.info(
-                f"Called for a Commander on incident #{incident.id}: the call of the channel opening was missing"
-            )
+        if FIRST_CALL_GRACE_PERIOD <= channel_age <= lookback:
+            _make_the_missing_call(incident, now, "the channel opening")
         return
     # The latest call: an incident raised again to P1-P3 starts over from its new call
     called_at = calls[-1].ts
@@ -339,6 +360,11 @@ def call_for_commander() -> None:
         Incident.objects.filter(
             Q(id__in=recently_called)
             | Q(conversation__created_at__gte=since)
+            # Its missing call waits for the office to open
+            | Q(
+                conversation__created_at__gte=now - UNESCALATED_MISSING_CALL_LOOKBACK,
+                priority__value__gt=settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY,
+            )
             | Q(
                 id__in=ever_called,
                 priority__value__gt=settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY,

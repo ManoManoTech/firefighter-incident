@@ -515,6 +515,52 @@ class TestCallForCommanderTask:
 
         assert self._sent(send) == [SlackMessageIncidentCommanderCall]
 
+    def test_makes_the_missing_call_of_a_p3_during_office_hours_only(
+        self, send: MagicMock, office_hours: MagicMock
+    ) -> None:
+        """Like its reminders: the call of the channel opening is the only one made at any hour."""
+        incident = self._incident(called_minutes_ago=None, priority_value=3)
+        IncidentChannel.objects.filter(incident=incident).update(
+            created_at=timezone.now() - timedelta(minutes=6)
+        )
+
+        office_hours.return_value = False
+        call_for_commander()
+        send.assert_not_called()
+
+        office_hours.return_value = True
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+
+    def test_makes_the_missing_call_of_a_p3_when_the_office_opens(
+        self, send: MagicMock
+    ) -> None:
+        """Its channel opened at night, and Slack refused the call: it is made in the morning."""
+        incident = self._incident(called_minutes_ago=None, priority_value=3)
+        IncidentChannel.objects.filter(incident=incident).update(
+            created_at=timezone.now() - timedelta(hours=10)
+        )
+
+        call_for_commander()
+
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+
+    @pytest.mark.parametrize("priority_value", [1, 2])
+    def test_makes_the_missing_call_of_a_p1_or_a_p2_at_any_hour(
+        self, send: MagicMock, office_hours: MagicMock, priority_value: int
+    ) -> None:
+        office_hours.return_value = False
+        incident = self._incident(
+            called_minutes_ago=None, priority_value=priority_value
+        )
+        IncidentChannel.objects.filter(incident=incident).update(
+            created_at=timezone.now() - timedelta(minutes=6)
+        )
+
+        call_for_commander()
+
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+
     def test_leaves_the_call_to_a_channel_that_is_still_opening(
         self, send: MagicMock
     ) -> None:
