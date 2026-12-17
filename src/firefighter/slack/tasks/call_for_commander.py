@@ -110,7 +110,9 @@ def _messages(incident: Incident, *ff_types: str) -> list[Message]:
     )
 
 
-def _notify_oncall(incident: Incident, waiting_for: timedelta) -> bool:
+def _notify_oncall(
+    incident: Incident, called_at: datetime, waiting_for: timedelta
+) -> bool:
     """Notify the on-call of the configured PagerDuty service. Returns whether it was notified.
 
     The category is the one of the incident now, at the escalation, not at the call.
@@ -141,8 +143,10 @@ def _notify_oncall(incident: Incident, waiting_for: timedelta) -> bool:
                 "This incident has no Commander: nobody has taken the role for "
                 f"{int(waiting_for.total_seconds() // 60)} minutes."
             ),
-            # One PagerDuty incident per FireFighter incident, whatever happens here
-            incident_key=f"firefighter-no-commander-{incident.id}",
+            # One PagerDuty incident per escalation. PagerDuty rejects a key that an incident
+            # still open has: a second escalation of this incident, after it was called for
+            # anew, would otherwise notify nobody while the first page is unresolved.
+            incident_key=f"firefighter-no-commander-{incident.id}-{int(called_at.timestamp())}",
             conference_url=incident.conversation.link,
             incident_id=incident.id,
         )
@@ -184,7 +188,7 @@ def _escalate(incident: Incident, called_at: datetime, waiting_for: timedelta) -
         timeout=ESCALATION_MARK_TIMEOUT,
     ):
         return False
-    oncall_notified = _notify_oncall(incident, waiting_for)
+    oncall_notified = _notify_oncall(incident, called_at, waiting_for)
     incident.conversation.send_message_and_save(
         SlackMessageIncidentCommanderCallEscalation(
             incident, waiting_for, oncall_notified=oncall_notified

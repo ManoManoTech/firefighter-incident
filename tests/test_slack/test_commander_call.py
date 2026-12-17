@@ -861,11 +861,43 @@ class TestCallForCommanderTask:
         trigger.assert_called_once()
         assert trigger.call_args.kwargs["oncall_service"] is service
         assert trigger.call_args.kwargs["incident_id"] == incident.id
+        called_at = incident.slack_message.get(
+            ff_type=SlackMessageIncidentCommanderCall.id
+        ).ts
         assert (
             trigger.call_args.kwargs["incident_key"]
-            == f"firefighter-no-commander-{incident.id}"
+            == f"firefighter-no-commander-{incident.id}-{int(called_at.timestamp())}"
         )
         assert send.call_args.args[0].oncall_notified is True
+
+    @pytest.mark.usefixtures("send")
+    def test_each_escalation_of_an_incident_is_its_own_oncall_notification(
+        self, mocker: MockerFixture, settings: SettingsWrapper
+    ) -> None:
+        """Escalated, lowered, then raised and called for anew: escalated again.
+
+        PagerDuty rejects an incident whose key is the one of an incident still open: with the
+        same key, the second escalation would notify nobody.
+        """
+        settings.ENABLE_PAGERDUTY = True
+        settings.FF_COMMANDER_CALL_ONCALL_SERVICE = "PSERVICE"
+        trigger = self._fake_pagerduty(mocker).trigger_oncall.trigger_oncall
+        incident = self._incident(called_minutes_ago=31, priority_value=1)
+        call_for_commander()
+
+        MessageFactory.create(
+            conversation=incident.conversation,
+            incident=incident,
+            ff_type=SlackMessageIncidentCommanderCall.id,
+            ts=timezone.now(),
+        )
+        later = timezone.now() + timedelta(minutes=31)
+        mocker.patch.object(timezone, "now", return_value=later)
+        call_for_commander()
+
+        keys = [call.kwargs["incident_key"] for call in trigger.call_args_list]
+        assert len(keys) == 2
+        assert keys[0] != keys[1]
 
     def test_a_failing_oncall_notification_still_escalates_in_the_channel(
         self, send: MagicMock, mocker: MockerFixture, settings: SettingsWrapper
