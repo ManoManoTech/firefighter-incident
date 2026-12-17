@@ -49,7 +49,7 @@ class PostMortemManager(models.Manager["PostMortem"]):
         confluence_pm = None
         jira_pm = None
 
-        enable_confluence = getattr(settings, "ENABLE_CONFLUENCE", False)
+        enable_confluence = getattr(settings, "ENABLE_CONFLUENCE_POSTMORTEM", False)
         enable_jira_postmortem = getattr(settings, "ENABLE_JIRA_POSTMORTEM", False)
 
         # Check Confluence post-mortem

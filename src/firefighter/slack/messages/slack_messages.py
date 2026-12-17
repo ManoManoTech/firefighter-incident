@@ -225,7 +225,7 @@ class SlackMessageIncidentFixedNextActions(SlackMessageSurface):
         ]
 
         # Add post-mortem context message if any post-mortem service is enabled
-        enable_confluence = getattr(settings, "ENABLE_CONFLUENCE", False)
+        enable_confluence = getattr(settings, "ENABLE_CONFLUENCE_POSTMORTEM", False)
         enable_jira_postmortem = getattr(settings, "ENABLE_JIRA_POSTMORTEM", False)
 
         if enable_confluence or enable_jira_postmortem:

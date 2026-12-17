@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import logging
 from datetime import datetime
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from django.conf import settings
@@ -12,6 +13,7 @@ from jira.exceptions import JIRAError
 from firefighter.firefighter.http_client import HttpClient
 from firefighter.firefighter.utils import get_in
 from firefighter.jira_app.client import JiraClient
+from firefighter.jira_app.models import JiraUser
 from firefighter.raid.models import FeatureTeam
 
 if TYPE_CHECKING:
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 RAID_JIRA_PROJECT_KEY: Final[str] = settings.RAID_JIRA_PROJECT_KEY
+RAID_DEFAULT_JIRA_QRAFT_USER_ID: Final[str] = settings.RAID_DEFAULT_JIRA_QRAFT_USER_ID
 TOOLBOX_URL: Final[str] = settings.RAID_TOOLBOX_URL
 # XXX Do not hardcode this, it should be a setting or fetched from Jira
 RAID_JIRA_WORKFLOW_NAME: Final[str] = "Incident workflow - v2023.03.13"
@@ -33,6 +36,18 @@ RAID_JIRA_WORKFLOW_NAME: Final[str] = "Incident workflow - v2023.03.13"
 
 class JiraAttachmentError(Exception):
     pass
+
+
+def _is_invalid_reporter_error(err: JIRAError) -> bool:
+    """Tell whether Jira refused an issue because of its reporter account."""
+    if err.status_code != HTTPStatus.BAD_REQUEST or err.response is None:
+        return False
+    try:
+        body = err.response.json()
+    except ValueError:
+        return False
+    errors = body.get("errors") if isinstance(body, dict) else None
+    return isinstance(errors, dict) and "reporter" in errors
 
 
 class RaidJiraClient(JiraClient):
@@ -128,10 +143,79 @@ class RaidJiraClient(JiraClient):
             "labels": labels,
             **extra_args,
         }
-        issue = self._create_issue_with_fallback(
+        issue = self._create_issue_with_reporter_fallback(
             project, description, suggested_team_routing, issue_fields, on_created
         )
         return self._jira_object(issue.raw)
+
+    def _create_issue_with_reporter_fallback(
+        self,
+        project: str,
+        description: str,
+        suggested_team_routing: str | None,
+        issue_fields: dict[str, Any],
+        on_created: Callable[[str], None] | None = None,
+    ) -> Issue:
+        """Create the issue, retrying once with another reporter if Jira refuses it.
+
+        A cached Jira account id is refused when the person's Atlassian account was
+        recreated or migrated: the ticket must not be lost for that.
+        """
+        try:
+            return self._create_issue_with_fallback(
+                project, description, suggested_team_routing, issue_fields, on_created
+            )
+        except JIRAError as err:
+            reporter: str = issue_fields["reporter"]["id"]
+            if (
+                not _is_invalid_reporter_error(err)
+                or reporter == RAID_DEFAULT_JIRA_QRAFT_USER_ID
+            ):
+                raise
+            new_reporter, description = self._replace_invalid_reporter(
+                reporter, description
+            )
+        return self._create_issue_with_fallback(
+            project,
+            description,
+            suggested_team_routing,
+            {**issue_fields, "reporter": {"id": new_reporter}},
+            on_created,
+        )
+
+    def _replace_invalid_reporter(
+        self, reporter: str, description: str
+    ) -> tuple[str, str]:
+        """Find a reporter Jira accepts, in place of a refused account id.
+
+        The person's Jira account is refreshed when Jira knows them under a new account
+        id. Otherwise the issue is reported by the default account and names the person
+        in its description, rather than being lost.
+
+        Returns:
+            tuple[str, str]: the account id to report with, and the description to use.
+        """
+        refreshed = self.refresh_jira_user(reporter)
+        if refreshed is not None:
+            logger.warning(
+                f"Jira refused reporter account {reporter}: refreshed to {refreshed.id} "
+                f"for user {refreshed.user_id}"
+            )
+            return refreshed.id, description
+        jira_user = (
+            JiraUser.objects.select_related("user").filter(id=reporter).first()
+        )
+        reported_by = jira_user.user.email if jira_user else reporter
+        logger.error(
+            f"Jira refused reporter account {reporter} ({reported_by}) and no other "
+            "account was found: issue created with the default account. Fix this "
+            "user's Jira account mapping."
+        )
+        description += (
+            f"\n\n_Reported by {reported_by}: their Jira account was refused by Jira, "
+            "the ticket was created with the default account instead._"
+        )
+        return RAID_DEFAULT_JIRA_QRAFT_USER_ID, description
 
     def _create_issue_with_fallback(
         self,

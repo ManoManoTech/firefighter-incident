@@ -80,6 +80,7 @@ def setup_navbar_menu() -> None:
             MenuItem(
                 "Runbooks",
                 reverse("confluence:runbook_list"),
+                check=lambda _r: getattr(settings, "ENABLE_CONFLUENCE_RUNBOOKS", False),
             ),
         ]
     else:

@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
+from django.conf import settings
+from django.http import Http404
 from django_filters.views import FilterView
 from django_tables2.views import SingleTableMixin
 
@@ -10,6 +12,8 @@ from firefighter.confluence.models import Runbook, RunbookFilterSet
 from firefighter.confluence.tables import RunbookTable
 
 if TYPE_CHECKING:
+    from django.http import HttpRequest, HttpResponseBase
+
     from firefighter.firefighter.utils import HtmxHttpRequest
 
 logger = logging.getLogger(__name__)
@@ -17,7 +21,8 @@ logger = logging.getLogger(__name__)
 
 class RunbooksViewList(SingleTableMixin, FilterView):
     model = Runbook
-    queryset = Runbook.objects.all()
+    # Paginating needs a stable order, else rows can repeat or vanish between pages.
+    queryset = Runbook.objects.order_by("name", "id")
     context_object_name = "runbooks"
 
     filterset_class = RunbookFilterSet
@@ -25,6 +30,14 @@ class RunbooksViewList(SingleTableMixin, FilterView):
     table_class = RunbookTable
     paginate_by = 150
     paginate_orphans = 20
+
+    def dispatch(
+        self, request: HttpRequest, *args: Any, **kwargs: Any
+    ) -> HttpResponseBase:
+        """Answer 404 when runbooks are disabled, without any query."""
+        if not getattr(settings, "ENABLE_CONFLUENCE_RUNBOOKS", False):
+            raise Http404("Runbooks are disabled.")
+        return super().dispatch(request, *args, **kwargs)
 
     def get_template_names(self) -> list[str]:
         request = cast("HtmxHttpRequest", self.request)

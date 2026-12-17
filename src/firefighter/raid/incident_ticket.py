@@ -291,13 +291,14 @@ def _unlinked_issue_with_label(incident: Incident, label: str) -> JiraObject | N
 def _issue_not_created(err: Exception) -> bool:
     """Whether a failed attempt surely created no issue.
 
-    Jira refused the request (an error 4xx), or the connection to Jira could not be opened.
-    A 5xx error may come from a proxy while Jira created the issue anyway.
+    Jira refused the request (an error 4xx), or connecting to Jira timed out. Any other
+    connection error is taken as unknown: it may break the connection after the request was
+    sent. A 5xx error may come from a proxy while Jira created the issue anyway.
     """
     if isinstance(err, JIRAError):
         return err.status_code is not None and 400 <= err.status_code < 500
     if isinstance(err, RequestsConnectionError):
         reason = getattr(err.args[0], "reason", None) if err.args else None
-        # Refused, unknown host or timed out while connecting: nothing was sent
+        # Timed out while connecting: nothing was sent
         return isinstance(reason, ConnectTimeoutError)
     return False

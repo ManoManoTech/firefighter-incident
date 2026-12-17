@@ -434,10 +434,12 @@ class Incident(models.Model):
         Post-mortem is required if:
         - Priority requires it (P1/P2)
         - Environment is PRD
-        - At least one post-mortem system is enabled (Confluence OR Jira)
+        - Post-mortems are enabled on Confluence or on Jira
+
+        The Confluence app being installed is not enough: it may only serve runbooks
+        (`ENABLE_CONFLUENCE_POSTMORTEM=False`).
         """
-        # Check if at least one post-mortem system is enabled
-        has_confluence = apps.is_installed("firefighter.confluence")
+        has_confluence = getattr(settings, "ENABLE_CONFLUENCE_POSTMORTEM", False)
         has_jira_postmortem = getattr(settings, "ENABLE_JIRA_POSTMORTEM", False)
 
         if not (has_confluence or has_jira_postmortem):
