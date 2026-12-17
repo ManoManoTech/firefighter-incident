@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from django.conf import settings
+from django.db import router
 from django.utils.translation import gettext_lazy as _
 from django_stubs_ext.db.models import TypedModelMeta
 from rest_framework.authtoken.models import Token
@@ -27,6 +28,20 @@ class APITokenProxy(APIToken):
     @property
     def pk(self: Self) -> uuid.UUID:
         return cast("uuid.UUID", self.user_id)  # pyright: ignore[reportGeneralTypeIssues]
+
+    def delete(
+        self,
+        using: Any = None,
+        keep_parents: bool = False,  # noqa: ARG002, FBT002
+    ) -> tuple[int, dict[str, int]]:
+        """Delete through the concrete `Token`.
+
+        The inherited delete matches the `key` column against `pk`, the id of the user here:
+        it deletes nothing and reports no error, so that a token deleted in the back-office
+        stayed valid.
+        """
+        using = using or router.db_for_write(self.__class__, instance=self)
+        return Token.objects.using(using).filter(key=self.key).delete()
 
     class Meta(TypedModelMeta):
         permissions = [
