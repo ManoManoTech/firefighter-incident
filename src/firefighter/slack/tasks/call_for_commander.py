@@ -24,7 +24,8 @@ for as long as nobody has:
 Everything is counted from the latest call. An incident lowered to P4 or P5, then raised again,
 is called for again and starts over. So is an incident raised from a priority that is not
 escalated to one that is, as a P3 raised to P1 or P2: its escalation delay runs from that new
-call (`incident_updated_call_for_a_commander_handler`).
+call (`incident_updated_call_for_a_commander_handler`). When that call cannot be posted, it is
+recorded as due (`record_call_due`) and this task makes it, as a missing call.
 
 A call or a reminder that Slack refuses is not saved, and the next run would find it still due:
 each one is attempted once per interval, whether it could be posted or not.
@@ -262,19 +263,51 @@ def _make_the_missing_call(incident: Incident, now: datetime, missing: str) -> b
     return True
 
 
+def _missing_call_lookback(incident: Incident) -> timedelta:
+    """How long a missing call is still made."""
+    if _is_never_escalated(incident):
+        return UNESCALATED_MISSING_CALL_LOOKBACK
+    return _lookback()
+
+
+def _call_due_mark(incident: Incident) -> str:
+    """Cache key holding when a call due on this incident could not be posted."""
+    return f"commander_call_due:{incident.id}"
+
+
+def record_call_due(incident: Incident) -> None:
+    """Record that a call for a Commander could not be posted: this task will make it."""
+    cache.set(
+        _call_due_mark(incident),
+        timezone.now(),
+        timeout=int(_missing_call_lookback(incident).total_seconds()),
+    )
+
+
+def clear_call_due(incident: Incident) -> None:
+    """Forget a call recorded as due: a newer one was posted."""
+    cache.delete(_call_due_mark(incident))
+
+
 def _call_again(incident: Incident, now: datetime) -> None:
     """Send what is due for one incident that still has no Commander."""
     calls = _messages(incident, SlackMessageIncidentCommanderCall.id)
+    due_since: datetime | None = cache.get(_call_due_mark(incident))
+    if due_since is not None:
+        if calls and calls[-1].ts >= due_since:
+            # A call was posted since
+            clear_call_due(incident)
+        else:
+            # Neither reminded nor escalated from the previous call: the delays will run
+            # from this one
+            if _make_the_missing_call(incident, now, "its priority change"):
+                clear_call_due(incident)
+            return
     if not calls:
         # The call of the channel opening could not be posted or saved: make it now, unless
         # the channel is still opening, or too old for this incident to be one this task follows
         channel_age = now - incident.conversation.created_at
-        lookback = (
-            UNESCALATED_MISSING_CALL_LOOKBACK
-            if _is_never_escalated(incident)
-            else _lookback()
-        )
-        if FIRST_CALL_GRACE_PERIOD <= channel_age <= lookback:
+        if FIRST_CALL_GRACE_PERIOD <= channel_age <= _missing_call_lookback(incident):
             _make_the_missing_call(incident, now, "the channel opening")
         return
     # The latest call: an incident raised again to P1-P3 starts over from its new call
@@ -365,6 +398,8 @@ def call_for_commander() -> None:
                 conversation__created_at__gte=now - UNESCALATED_MISSING_CALL_LOOKBACK,
                 priority__value__gt=settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY,
             )
+            # A call due after a priority change could not be posted (`record_call_due`)
+            | Q(updated_at__gte=now - UNESCALATED_MISSING_CALL_LOOKBACK)
             | Q(
                 id__in=ever_called,
                 priority__value__gt=settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY,

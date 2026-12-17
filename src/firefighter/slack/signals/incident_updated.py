@@ -31,6 +31,8 @@ from firefighter.slack.rules import (
 )
 from firefighter.slack.tasks.call_for_commander import (
     LOWEST_PRIORITY_WITH_A_COMMANDER,
+    clear_call_due,
+    record_call_due,
 )
 from firefighter.slack.tasks.open_escalated_incident_channel import (
     open_escalated_incident_channel,
@@ -261,6 +263,7 @@ def incident_updated_call_for_a_commander_handler(
       it, or from minutes ago, escalating it at once.
 
     The `slack.call_for_commander` task counts from this new call. One update makes one call.
+    When it cannot be posted, it is recorded as due, and the task makes it.
     """
     old_priority: Priority | None = kwargs.get("old_priority")
     if "priority_id" not in updated_fields or old_priority is None:
@@ -283,9 +286,24 @@ def incident_updated_call_for_a_commander_handler(
         or not incident_has_writable_channel(incident)
     ):
         return
-    incident.conversation.send_message_and_save(
-        SlackMessageIncidentCommanderCall(incident)
-    )
+    try:
+        incident.conversation.send_message_and_save(
+            SlackMessageIncidentCommanderCall(incident)
+        )
+    except SlackApiError as e:
+        record_call_due(incident)
+        logger.warning(
+            f"Could not call for a Commander on incident #{incident.id}, raised to {incident.priority.name}: Slack answered {e.response.get('error')}. The call will be made again.",
+            exc_info=True,
+        )
+        return
+    except Exception:
+        record_call_due(incident)
+        logger.exception(
+            f"Could not call for a Commander on incident #{incident.id}, raised to {incident.priority.name}. The call will be made again."
+        )
+        return
+    clear_call_due(incident)
 
 
 @receiver(signal=incident_updated, sender="update_roles")

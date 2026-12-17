@@ -58,6 +58,19 @@ if TYPE_CHECKING:
     from firefighter.slack.messages.base import SlackMessageSurface
 
 
+@pytest.fixture(autouse=True)
+def _local_memory_cache(settings: SettingsWrapper) -> None:
+    """The locks and the marks of the task, isolated from Redis and between tests.
+
+    On Redis, a test run elsewhere clearing the cache would clear them in the middle of a test.
+    """
+    settings.CACHES = {
+        **settings.CACHES,
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    }
+    cache.clear()
+
+
 def _declare(creator: User, *, assign_roles_to_creator: bool) -> Incident:
     category = IncidentCategory.objects.first()
     assert category is not None
@@ -370,8 +383,6 @@ class TestCallForCommanderTask:
         settings.FF_COMMANDER_CALL_ONCALL_SERVICE = ""
         settings.FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY = 2
         settings.FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES = 30
-        # The locks and the marks of the task
-        cache.clear()
 
     @pytest.fixture(autouse=True)
     def office_hours(self, mocker: MockerFixture) -> MagicMock:
@@ -802,6 +813,55 @@ class TestCallForCommanderTask:
 
         # Reminded, not escalated, before the 30 minutes of a P1
         mock_now.return_value = now + timedelta(minutes=29)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
+
+        send.reset_mock()
+        mock_now.return_value = now + timedelta(minutes=31)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCallEscalation]
+
+    def test_a_call_that_the_raise_could_not_post_is_made_by_the_task(
+        self,
+        send: MagicMock,
+        mocker: MockerFixture,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Raised from P3 to P1 while Slack refused the new call: the task makes it.
+
+        Its delays then run from that call, not from the one made as a P3 ten hours ago.
+        """
+        incident = self._incident(called_minutes_ago=600, priority_value=3)
+        incident.priority = Priority.objects.get(value=1)
+        incident.save()
+        self._slack_refuses(send)
+
+        incident_updated_call_for_a_commander_handler(
+            sender="update_status",
+            incident=incident,
+            incident_update=MagicMock(),
+            updated_fields=["priority_id"],
+            old_priority=Priority.objects.get(value=3),
+        )
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+        assert self._errors(caplog) == []
+
+        send.reset_mock()
+        send.side_effect = None
+        now = timezone.now()
+        mock_now = mocker.patch.object(timezone, "now", return_value=now)
+        call_for_commander()
+        assert self._sent(send) == [SlackMessageIncidentCommanderCall]
+        # The channel is mocked: save the call as posting it would
+        MessageFactory.create(
+            conversation=incident.conversation,
+            incident=incident,
+            ff_type=SlackMessageIncidentCommanderCall.id,
+            ts=now,
+        )
+
+        send.reset_mock()
+        mock_now.return_value = now + timedelta(minutes=16)
         call_for_commander()
         assert self._sent(send) == [SlackMessageIncidentCommanderCallReminder]
 
