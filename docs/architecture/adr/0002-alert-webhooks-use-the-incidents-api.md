@@ -51,7 +51,7 @@ There is a single webhook. The priority, the category and the environment of the
 
 ### 6. Responders take ownership
 
-The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. A creator flagged as a bot, as a service user is, is not given the Commander role: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then, for a P1 or a P2, escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call. A P3 is never escalated, since nobody is paged for an incident that can wait: it is reminded instead, at a slower pace and during office hours, for as long as it has no Commander.
+The creator of the incident is always the user of the token, a service user, and not a person. The route no longer takes a creator from the caller: a token would otherwise let its holder declare incidents in the name of anyone, and add users to FireFighter. A creator flagged as a bot, as a service user is, is not given the Commander role: the role is left empty, and not given to the service user, which could not act on anything addressed to it. FireFighter asks the responders invited to the incident channel to take the role and to complete what the alert could not provide. It reminds them, then, for a P1 or a P2, escalates: a message in the channel and, when an on-call service is configured, a notification of that on-call. A category whose team has no on-call can opt out of that notification: its incidents are escalated with the message alone. A P3 is never escalated, since nobody is paged for an incident that can wait: it is reminded instead, at a slower pace and during office hours, for as long as it has no Commander.
 
 ### Not decided here
 
@@ -62,6 +62,7 @@ The creator of the incident is always the user of the token, a service user, and
 - **Adding later groups of a multi-alert monitor to its open incident.**
 - **Reporting the incident back to Datadog.**
 - **Naming the on-call as Commander outside working hours.** It needs a definition of working hours, and an on-call per category.
+- **An on-call per category.** There is one on-call service for the whole escalation: a category can only opt out of it, not name its own.
 
 ## Considered Options
 

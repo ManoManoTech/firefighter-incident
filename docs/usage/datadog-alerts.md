@@ -24,7 +24,8 @@ While the incident of a monitor is open, further alerts of that monitor create n
 4. Restrict that route to the addresses Datadog calls from. Datadog publishes them in the `webhooks` section of `https://ip-ranges.<datadog site>`, for example `https://ip-ranges.datadoghq.eu`. This is done in front of FireFighter, not in FireFighter, at the outermost layer that sees Datadog's address: a CDN or an edge proxy if there is one, otherwise the gateway or the load balancer. A layer behind a proxy sees the address of the proxy. Then send a test alert and check that the call arrives.
 5. Check the restriction against that list on a schedule, and alert when they differ. The list changes rarely, but a stale restriction refuses Datadog's calls, and no incident is opened.
 6. Set `FF_COMMANDER_CALL_ONCALL_SERVICE` to the id of the PagerDuty service whose on-call takes an incident nobody claimed, if you use the PagerDuty integration.
-7. Flag one incident category as the default, in the admin. It receives the alerts whose category is missing or unknown, so choose a general one, whose responders can take an incident nobody owns yet. Without a default category, such an alert is rejected and opens no incident.
+7. In the admin, turn off **Escalate to the on-call** on the categories whose team has no on-call. Their incidents are escalated in the channel only, and nobody is paged.
+8. Flag one incident category as the default, in the admin. It receives the alerts whose category is missing or unknown, so choose a general one, whose responders can take an incident nobody owns yet. Without a default category, such an alert is rejected and opens no incident.
 
 ## Set up Datadog, once
 
@@ -103,6 +104,7 @@ Set this on the monitor.
 - **Always give the monitor a priority.** Without one, the incident gets the default priority of FireFighter, the one its declaration forms preselect, which may be higher than the alert deserves.
 - **Only P1 to P3 monitors opt in**, for now. Nothing enforces it: a P4 or P5 monitor that opts in creates an incident and a Jira ticket, without a Slack channel.
 - **The category is an id**, to look up in FireFighter: a category name is not unique and does not survive as a Datadog tag. The tag key is `incident_category` and not `category`, a common key that monitors may already use for something else.
+- **A team without on-call** gets a category of its own, with **Escalate to the on-call** turned off, and its monitors use that category. Its incidents then never page the on-call of the escalation: only the responders of the category are called.
 - **One monitor, one category.** A monitor that covers several services, through its query or a group by service, opens a single incident in the category of its tag, whichever service fired. When those services belong to different teams, use one monitor per team, each with its own `incident_category`.
 - **The environment is not set on the monitor.** It comes from the `env` of the data the monitor watches, when its query is scoped to one environment or grouped by `env`. A value FireFighter does not know is replaced by the default environment, unless FireFighter declares it as an alias with the `FF_API_ENVIRONMENT_ALIASES` setting, such as `prod:PRD`.
 - **Add an `env:<environment value>` tag only when the query has no `env`.** Without it the incident gets the default environment. Never tag a monitor with a value other than the one of its data: Datadog then sends the last of the two in alphabetical order, which may not be the one you meant.
@@ -114,6 +116,8 @@ Tag every monitor that opts in with `impact:true`, even when the opt-in is the m
 
 The incident has no Commander. FireFighter posts a message in the incident channel, asking one of the responders to take the role and to check the priority, the category, the title, the summary and the environment, which come from the monitor. When FireFighter had to replace a value, the summary says which one.
 
-Until someone takes the role, FireFighter repeats the request in the channel: every 15 minutes for two hours for a P1 or a P2, every 30 minutes with no end for a P3, during office hours only. If nobody has, it escalates a P1 after 30 minutes and a P2 after two hours. A P3 is never escalated. The escalation is a message in the channel and, when the `FF_COMMANDER_CALL_ONCALL_SERVICE` setting names a PagerDuty service, a notification of its on-call. Set it: without it nobody is paged. The delays are settings too (`FF_COMMANDER_CALL_*`).
+Until someone takes the role, FireFighter repeats the request in the channel: every 15 minutes for two hours for a P1 or a P2, every 30 minutes with no end for a P3, during office hours only. If nobody has, it escalates a P1 after 30 minutes and a P2 after two hours. A P3 is never escalated. The escalation is a message in the channel and, when the `FF_COMMANDER_CALL_ONCALL_SERVICE` setting names a PagerDuty service, a notification of its on-call. Set it: without it nobody is paged. An incident whose category has **Escalate to the on-call** turned off is escalated in the channel only: the on-call is never notified. The category is read at the escalation, so an incident moved to such a category before then is not paged. The delays are settings too (`FF_COMMANDER_CALL_*`).
+
+A P3 raised to P1 or P2 while it has no Commander is called for again, and its delays start over from that new call.
 
 The impacts stay *N/A*: nothing changes them after the declaration.

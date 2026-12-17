@@ -12,7 +12,7 @@ Everything under *What to build* is implemented, in five pull requests stacked i
 | Jira reporter for a user without a Jira account | #434 |
 | Default flag on the incident category | #435 |
 | The route: complete incident, accepted fields, replacement on request | #436 |
-| No Commander at the declaration, the call for one, reminders and escalation | #437 |
+| No Commander at the declaration, the call for one, reminders and escalation, the category option to skip the on-call | #437 |
 
 Where the code lives: `firefighter/api/incident_declaration.py` (preparing the body, the impacts, the steps after the answer), `firefighter/api/tasks.py` (the task that runs those steps), `firefighter/raid/incident_ticket.py` (the Jira step), `firefighter/slack/tasks/call_for_commander.py` (reminders and escalation).
 
@@ -155,10 +155,12 @@ While the role is unassigned:
 
 - **Reminders.** For a P1 or a P2, the request is repeated in the channel every 15 minutes, for two hours. For a P3, which is never escalated, it is repeated every 30 minutes with no end (`FF_COMMANDER_CALL_UNESCALATED_REMINDER_INTERVAL_MINUTES`): nothing else would ask for its Commander. These repetitions are made during office hours only, Monday to Friday from 9:00 to 17:59 in the time zone of the server, with no notion of public holidays. The first call is made when the channel opens, whatever the hour. It stops as soon as someone takes the role, when the incident is mitigated or closed, or when it is lowered to P4 or P5.
 - **Escalation.** If nobody has taken the role, a P1 or a P2 is escalated, once: after 30 minutes for a P1, after two hours for a P2. A P3 is never escalated: it can wait, and nobody is paged for it. The line is a setting, `FF_COMMANDER_CALL_ESCALATION_MAX_PRIORITY`, 2 by default. A message in the channel says so and mentions the responders again, and the on-call of a PagerDuty service is notified, through the PagerDuty integration. That service is a setting, `FF_COMMANDER_CALL_ONCALL_SERVICE`, empty by default: without it, or without the PagerDuty integration, the escalation is the message alone. The delays are settings too (`FF_COMMANDER_CALL_*`).
+- **A category without on-call.** An incident category has an option, `escalate_to_oncall`, on by default and set in the admin. Turned off, the on-call is not notified for the incidents of that category: the escalation is the message in the channel alone, which still mentions the responders. It is meant for a category whose team has no on-call. The category is read when the incident is escalated, not when it was called for: an incident moved to such a category in the meantime is not paged.
 - **After the escalation**, the reminders go on until their two hours are over: a P1 escalated after 30 minutes is still reminded, since nobody has taken the role yet.
 - **How it runs.** A periodic task, `slack.call_for_commander`, checks every five minutes, at any hour. A reminder does not mention the responders again: only the first call and the escalation do.
 - **What it survives.** If the first call could not be posted when the channel opened, the task posts it. One run handles an incident at a time, and a run that waited more than five minutes is dropped, so runs that pile up behind a restarted worker send nothing twice. The escalation is recorded before the on-call is notified: if the message cannot be posted afterwards, the on-call is not notified again. An archived channel is left out.
 - **A P4 or a P5 needs no Commander.** It has no channel, so no call is made. If it is raised to P1 to P3 later, the call comes with its channel and the delays run from the call. If an incident is lowered to P4 or P5 while nobody has taken the role, the reminders and the escalation stop. Raised again to P1 to P3, still without a Commander, it is called for again, and the delays run from that new call.
+- **A P3 raised to P1 or P2.** Raised from a priority that is not escalated to one that is, still without a Commander, the incident is called for again, and the delays run from that new call. Without it the delay would run from the call made when it was a P3: from hours ago, past what the task follows, so nobody would be paged, or from minutes ago, so it would be escalated at once. A change between two priorities that are escalated, as P2 to P1, makes no new call.
 
 The condition is the missing Commander, not Datadog nor the route: the message does not say how the incident was declared, and an incident declared by a person that has no Commander gets the call, its reminders and its escalation too. It does not ask for the impacts or for the customer and seller references, which no modal changes after the declaration.
 
@@ -167,7 +169,7 @@ The condition is the missing Commander, not Datadog nor the route: the message d
 - **An incident left without its channel or its ticket.** The task that creates them runs again three times, then gives up and logs an error. After that, only another call with the same `dedup_key` completes the incident: a monitor that does not re-notify, or an incident declared without a key, stays incomplete until someone notices the error.
 - **A task that cannot be queued**, when the broker is down, is logged at error level and does not fail the declaration. The same repair applies.
 - **A failure while saving the impacts** is logged and does not fail the declaration: the incident then has no impacts, and its channel and ticket are still created.
-- **The read API.** The category of an incident gains a `default` field in every answer, and so a column in the exports that ask for every field. The export with a frozen list of columns is unchanged.
+- **The read API.** The category of an incident gains a `default` and an `escalate_to_oncall` field in every answer, and so two columns in the exports that ask for every field. The export with a frozen list of columns is unchanged.
 
 ## Order
 
